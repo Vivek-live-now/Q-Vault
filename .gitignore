@@ -1,0 +1,38 @@
+# Build artifacts
+.pio/
+.vscode/
+build/
+*.bin
+*.elf
+*.map
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Secrets, vaults, backups, and signing keys — NEVER commit these!
+*.qvault
+*.qvault.*
+*.bak
+*.enc
+*.pem
+*.key
+*.der
+*.p12
+*.jks
+backups/
+keys/
+secrets/
+data/
+secrets.h
+include/secrets.h
+efuse_*.bin
+flash_encryption_key*
+secure_boot_signing_key*
+
+# Local notes / OS files
+.DS_Store
+Thumbs.db
+*.swp
+*~

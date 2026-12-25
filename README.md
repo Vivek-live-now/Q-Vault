@@ -1,0 +1,73 @@
+# Q-Vault
+
+Zero-knowledge DIY hardware password manager and password generator for the **M5Stack M5StickS3** (ESP32-S3-PICO-1-N8R8).
+
+> **Security Disclaimer:** Q-Vault is an experimental, unaudited DIY hardware project built for learning and personal experimentation. Do **not** rely on it as the sole storage for critical accounts. Always keep independent, tested offline backups and consider audited managers (KeePassXC, Bitwarden) for everyday high-stakes logins.
+
+## Features (Planned & Scaffolded)
+
+### Phase 1 — Core Air-Gapped Vault (Current Scaffold)
+- **Zero-knowledge envelope encryption** using ESP32 built-in `mbedtls` (PBKDF2-HMAC-SHA256 → HKDF-SHA256 → AES-256-GCM key wrapping of a random 256-bit DEK)
+- **Hardware TRNG password creator** (`esp_fill_random`) with rejection sampling (zero modulo bias), readable mode (omits `0/O/1/l/I`), PIN mode, and live entropy estimate
+- **Atomic LittleFS storage** (`vault.tmp` → verify → swap) with no `coredump` partition
+- **Anti-brute-force guard** with escalating retry cooldowns and wipe threshold
+- **RAM zeroization** (`mbedtls_platform_zeroize`) on lock and auto-lock timeout
+- **USB HID keyboard output** (TinyUSB mode, `ARDUINO_USB_MODE=0`)
+- **Air-gapped by default** (Wi-Fi and BLE left uninitialized)
+
+### Phase 2 — Wireless & QoL
+- On-demand **BLE HID** (`NimBLE-Arduino`, LE Secure Connections + Passkey Entry, radio OFF when locked/idle)
+- Auto-type macros (`username → Tab → password → Enter`)
+- Flip/shake-to-lock via onboard BMI270 IMU
+- TOTP 2FA codes (RFC 6238) + local password health audit
+- Python CLI backup/restore tool (decrypts `.qvault` backups on PC/Termux even without the device)
+
+### Phase 3 — Passkeys / Hardware Key
+- **USB FIDO2 / CTAP2** security key mode (`USAGE_PAGE 0xF1D0`, ECDSA P-256)
+
+## Hardware
+
+- **Board:** M5Stack M5StickS3 (`ESP32-S3-PICO-1-N8R8`, 8 MB Flash, 8 MB Octal PSRAM)
+- **Display:** 1.14" ST7789P3 135×240 IPS (via `M5Unified`)
+- **Buttons:** `BtnA` (GPIO 11 — cycle/action), `BtnB` (GPIO 12 — select/back), `BtnPWR` (power/lock)
+- **No external bulk:** Designed to run on the bare M5StickS3 (USB-C + optional on-demand BLE HID)
+
+## Repository Layout
+
+```text
+Q-Vault/
+├── .github/workflows/platformio.yml   # CI build + Python vector checks
+├── docs/ARCHITECTURE.md               # Crypto hierarchy, vault format & threat model
+├── include/
+│   ├── qvault_config.h                # Hardware, KDF, and security policy constants
+│   ├── crypto_core.h                  # TRNG, KDF, HKDF, AES-256-GCM, password generator
+│   ├── vault_store.h                  # Envelope-encrypted vault & atomic LittleFS I/O
+│   ├── hid_output.h                   # USB HID keyboard output wrapper
+│   └── ui_views.h                     # M5StickS3 135x240 display views
+├── src/
+│   ├── crypto_core.cpp
+│   ├── vault_store.cpp
+│   ├── hid_output.cpp
+│   ├── ui_views.cpp
+│   └── main.cpp
+├── tools/
+│   └── qvault_spec_check.py           # Stdlib RFC 5869/6070 + generator checks
+├── partitions_8MB.csv                 # Custom 8 MB table (no coredump partition)
+└── platformio.ini
+```
+
+## Build & Verify
+
+```bash
+# Run Python crypto test-vector & password-generator checks
+python3 tools/qvault_spec_check.py
+
+# Build firmware (PlatformIO)
+pio run -e m5stack-sticks3
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the exact cryptographic design and `.qvault` format specification.
+
+## Publishing Safely
+
+This repository follows **Kerckhoffs's principle**: the source code is safe to make public. **Never commit** `.qvault` files, LittleFS dumps, `backups/`, `secrets.h`, or ESP32-S3 Secure Boot / Flash Encryption keys (all excluded in `.gitignore`).

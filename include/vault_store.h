@@ -41,6 +41,9 @@ class VaultStore {
   bool begin();
   bool exists() const;
   bool is_unlocked() const { return unlocked_; }
+  uint32_t seq() const { return seq_; }
+  uint32_t iterations() const { return iterations_; }
+  size_t entry_count() const { return entries_.size(); }
 
   // Remaining cooldown milliseconds before the next unlock attempt is allowed.
   uint32_t cooldown_remaining_ms(uint32_t now_ms) const;
@@ -66,12 +69,20 @@ class VaultStore {
   // Delete vault files and reset lockout counter.
   bool wipe();
 
+  // Export raw encrypted .qvault bytes (safe even while locked).
+  bool export_encrypted(std::vector<uint8_t>& out) const;
+
+  // Validate header/bounds and atomically replace vault with an encrypted .qvault blob.
+  bool import_encrypted(const uint8_t* data, size_t len);
+
   const std::vector<VaultEntry>& entries() const { return entries_; }
   bool add_entry(const VaultEntry& entry);
+  bool update_entry(size_t index, const VaultEntry& entry);
   bool delete_entry(size_t index);
 
  private:
   bool write_atomic(const uint8_t* data, size_t len);
+  bool validate_blob_structure(const uint8_t* data, size_t len) const;
   bool load_lockout();
   bool save_lockout();
   uint32_t compute_cooldown_ms(uint32_t attempts) const;

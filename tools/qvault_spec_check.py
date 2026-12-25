@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Reference spec checks for Q-Vault v1 (stdlib only).
+"""Reference spec checks for Q-Vault v1.
 
 Verifies:
   1. HKDF-SHA256 implementation against RFC 5869 Test Case 1.
   2. PBKDF2-HMAC-SHA256 against known test vector.
   3. Header / AAD packing layout matching docs/ARCHITECTURE.md.
   4. Rejection-sampled password generator modes and entropy estimates.
+  5. Full .qvault round-trip & tamper detection (when `cryptography` is installed).
 """
 
 from __future__ import annotations
@@ -16,6 +17,10 @@ import math
 import secrets
 import struct
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qvault_cli  # noqa: E402
 
 MAGIC = b"QVLT"
 FORMAT_VERSION = 1
@@ -92,7 +97,6 @@ def test_hkdf_rfc5869_tc1() -> None:
 
 
 def test_pbkdf2_sha256() -> None:
-    # RFC 7914 / standard PBKDF2-HMAC-SHA256 vector (password="password", salt="salt", c=1, dkLen=32)
     expected = bytes.fromhex("120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")
     got = hashlib.pbkdf2_hmac("sha256", b"password", b"salt", 1, dklen=32)
     assert got == expected, f"PBKDF2 mismatch: {got.hex()} != {expected.hex()}"
@@ -128,11 +132,57 @@ def test_password_generator() -> None:
     assert len(pin) == 6 and pin.isdigit()
 
 
+def test_vault_roundtrip_optional() -> None:
+    try:
+        import cryptography  # noqa: F401
+        from cryptography.exceptions import InvalidTag
+    except ImportError:
+        print("SKIP: .qvault AES-256-GCM round-trip (install `cryptography` to enable).")
+        return
+
+    sample = [{"l": "GitHub", "u": "user@example.com", "p": "Test!Pass#2026", "n": "demo"}]
+    secret = b"123456"
+    blob = qvault_cli.pack_vault(sample, secret, iterations=1000, seq=7)
+    hdr, out, dek = qvault_cli.unpack_vault(blob, secret)
+    assert hdr["seq"] == 7
+    assert hdr["iterations"] == 1000
+    assert out == sample
+    assert len(dek) == 32
+
+    # Wrong PIN must fail authentication.
+    try:
+        qvault_cli.unpack_vault(blob, b"654321")
+        raise AssertionError("Expected InvalidTag for wrong PIN")
+    except InvalidTag:
+        pass
+
+    # Tampering with header seq (AAD) must fail authentication.
+    tampered = bytearray(blob)
+    tampered[12] ^= 0x01
+    try:
+        qvault_cli.unpack_vault(bytes(tampered), secret)
+        raise AssertionError("Expected InvalidTag for tampered AAD")
+    except InvalidTag:
+        pass
+
+    # Tampering with ciphertext byte must fail authentication.
+    tampered_ct = bytearray(blob)
+    tampered_ct[-17] ^= 0x80
+    try:
+        qvault_cli.unpack_vault(bytes(tampered_ct), secret)
+        raise AssertionError("Expected InvalidTag for tampered ciphertext")
+    except InvalidTag:
+        pass
+
+    print("OK: .qvault AES-256-GCM round-trip and tamper tests passed.")
+
+
 def main() -> int:
     test_hkdf_rfc5869_tc1()
     test_pbkdf2_sha256()
     test_header_and_aad()
     test_password_generator()
+    test_vault_roundtrip_optional()
     print("OK: HKDF-SHA256, PBKDF2-HMAC-SHA256, .qvault header/AAD, and password generator checks passed.")
     return 0
 

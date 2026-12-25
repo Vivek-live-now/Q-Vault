@@ -6,13 +6,17 @@ Zero-knowledge DIY hardware password manager and password generator for the **M5
 
 ## Features (Planned & Scaffolded)
 
-### Phase 1 — Core Air-Gapped Vault (Current Scaffold)
+### Phase 1 — Core Air-Gapped Vault (Implemented)
 - **Zero-knowledge envelope encryption** using ESP32 built-in `mbedtls` (PBKDF2-HMAC-SHA256 → HKDF-SHA256 → AES-256-GCM key wrapping of a random 256-bit DEK)
+- **On-device 6-digit PIN setup & unlock UI** (`BtnA` +1 / hold -1, `BtnB` next / hold back, `PWR` cancel/lock)
+- **Vault browser & action menu** (`Type Pass`, `Type User`, `User+Tab+Pass` macro, masked/reveal toggle, 2-step delete)
 - **Hardware TRNG password creator** (`esp_fill_random`) with rejection sampling (zero modulo bias), readable mode (omits `0/O/1/l/I`), PIN mode, and live entropy estimate
 - **Atomic LittleFS storage** (`vault.tmp` → verify → swap) with no `coredump` partition
-- **Anti-brute-force guard** with escalating retry cooldowns and wipe threshold
+- **Anti-brute-force guard** with escalating retry cooldowns (persisted across reboots) and wipe threshold
 - **RAM zeroization** (`mbedtls_platform_zeroize`) on lock and auto-lock timeout
 - **USB HID keyboard output** (TinyUSB mode, `ARDUINO_USB_MODE=0`)
+- **Framed USB CDC serial bridge** (`info`, `export`/`import` encrypted `.qvault`, and unlocked `list`/`add`/`del`/`lock` — never exports plaintext passwords)
+- **Python companion & offline recovery CLI** ([tools/qvault_cli.py](tools/qvault_cli.py))
 - **Air-gapped by default** (Wi-Fi and BLE left uninitialized)
 
 ### Phase 2 — Wireless & QoL
@@ -61,6 +65,15 @@ Q-Vault/
 ```bash
 # Run Python crypto test-vector & password-generator checks
 python3 tools/qvault_spec_check.py
+
+# Offline .qvault recovery / management CLI (requires `pip install cryptography`)
+python3 tools/qvault_cli.py init my.qvault
+python3 tools/qvault_cli.py add my.qvault --gen --length 20
+python3 tools/qvault_cli.py list my.qvault
+
+# Encrypted USB backup / restore (requires `pip install pyserial`)
+python3 tools/qvault_cli.py dev-info --port /dev/ttyACM0
+python3 tools/qvault_cli.py dev-backup --port /dev/ttyACM0 --out backup.qvault
 
 # Build firmware (PlatformIO)
 pio run -e m5stack-sticks3

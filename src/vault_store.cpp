@@ -1,5 +1,6 @@
 #include "vault_store.h"
 
+#include <Arduino.h>
 #include <ArduinoJson.h>
 #include <LittleFS.h>
 #include <string.h>
@@ -75,6 +76,11 @@ bool VaultStore::begin() {
   }
   mounted_ = true;
   load_lockout();
+  // Enforce cooldown across reboots if previous attempts triggered backoff.
+  const uint32_t boot_cd = compute_cooldown_ms(lockout_.failed_attempts);
+  if (boot_cd > 0) {
+    lockout_.cooldown_until_ms = millis() + boot_cd;
+  }
   return true;
 }
 
@@ -144,6 +150,32 @@ void VaultStore::lock() {
   unlocked_ = false;
 }
 
+bool VaultStore::validate_blob_structure(const uint8_t* data, size_t len) const {
+  if (data == nullptr || len < kMinFileSize || len > kMinFileSize + QVAULT_MAX_PAYLOAD_BYTES) {
+    return false;
+  }
+  if (memcmp(data, kMagic, 4) != 0 ||
+      data[4] != QVAULT_FORMAT_VERSION ||
+      data[5] != QVAULT_KDF_PBKDF2_SHA256) {
+    return false;
+  }
+  (void)read_u16_le(data + 6);
+  const uint32_t iterations = read_u32_le(data + 8);
+  if (iterations == 0 || iterations > 2000000U) {
+    return false;
+  }
+  const size_t payload_len_off = kHeaderPrefixLen +
+                                 QVAULT_NONCE_SIZE + QVAULT_KEY_SIZE + QVAULT_TAG_SIZE +
+                                 QVAULT_NONCE_SIZE;
+  const uint32_t payload_len = read_u32_le(data + payload_len_off);
+  const size_t ciphertext_off = payload_len_off + 4;
+  if (payload_len > QVAULT_MAX_PAYLOAD_BYTES ||
+      ciphertext_off + payload_len + QVAULT_TAG_SIZE != len) {
+    return false;
+  }
+  return true;
+}
+
 bool VaultStore::write_atomic(const uint8_t* data, size_t len) {
   if (!mounted_ || data == nullptr || len == 0) {
     return false;
@@ -182,7 +214,6 @@ bool VaultStore::write_atomic(const uint8_t* data, size_t len) {
     }
   }
   if (!LittleFS.rename(QVAULT_PATH_TMP, QVAULT_PATH_VAULT)) {
-    // Attempt rollback from backup.
     if (LittleFS.exists(QVAULT_PATH_BAK)) {
       LittleFS.rename(QVAULT_PATH_BAK, QVAULT_PATH_VAULT);
     }
@@ -195,7 +226,6 @@ bool VaultStore::encrypt_and_persist(const uint8_t kek[QVAULT_KEY_SIZE],
                                      const uint8_t salt[QVAULT_SALT_SIZE],
                                      uint32_t iterations,
                                      uint32_t seq) {
-  // Serialize entries into JSON.
   JsonDocument doc;
   JsonArray arr = doc["entries"].to<JsonArray>();
   for (const auto& e : entries_) {
@@ -314,36 +344,14 @@ UnlockStatus VaultStore::unlock(const uint8_t* secret, size_t secret_len, uint32
     return UnlockStatus::AuthFailed;
   }
 
-  File f = LittleFS.open(QVAULT_PATH_VAULT, "r");
-  if (!f) {
-    return UnlockStatus::Corrupted;
-  }
-  const size_t file_size = f.size();
-  if (file_size < kMinFileSize || file_size > kMinFileSize + QVAULT_MAX_PAYLOAD_BYTES) {
-    f.close();
-    return UnlockStatus::Corrupted;
-  }
-  std::vector<uint8_t> blob(file_size);
-  const size_t read_n = f.read(blob.data(), file_size);
-  f.close();
-  if (read_n != file_size) {
+  std::vector<uint8_t> blob;
+  if (!export_encrypted(blob) || !validate_blob_structure(blob.data(), blob.size())) {
     return UnlockStatus::Corrupted;
   }
 
-  // Parse header prefix.
-  if (memcmp(blob.data(), kMagic, 4) != 0 ||
-      blob[4] != QVAULT_FORMAT_VERSION ||
-      blob[5] != QVAULT_KDF_PBKDF2_SHA256) {
-    return UnlockStatus::Corrupted;
-  }
-  (void)read_u16_le(blob.data() + 6); // flags (reserved)
   const uint32_t iterations = read_u32_le(blob.data() + 8);
   const uint32_t seq = read_u32_le(blob.data() + 12);
   const uint8_t* salt = blob.data() + 16;
-
-  if (iterations == 0 || iterations > 2000000U) {
-    return UnlockStatus::Corrupted;
-  }
 
   size_t off = kHeaderPrefixLen;
   const uint8_t* kek_nonce = blob.data() + off; off += QVAULT_NONCE_SIZE;
@@ -351,11 +359,6 @@ UnlockStatus VaultStore::unlock(const uint8_t* secret, size_t secret_len, uint32
   const uint8_t* dek_tag = blob.data() + off; off += QVAULT_TAG_SIZE;
   const uint8_t* payload_nonce = blob.data() + off; off += QVAULT_NONCE_SIZE;
   const uint32_t payload_len = read_u32_le(blob.data() + off); off += 4;
-
-  if (payload_len > QVAULT_MAX_PAYLOAD_BYTES ||
-      off + payload_len + QVAULT_TAG_SIZE != file_size) {
-    return UnlockStatus::Corrupted;
-  }
   const uint8_t* ciphertext = blob.data() + off; off += payload_len;
   const uint8_t* payload_tag = blob.data() + off;
 
@@ -511,11 +514,57 @@ bool VaultStore::wipe() {
   return true;
 }
 
+bool VaultStore::export_encrypted(std::vector<uint8_t>& out) const {
+  out.clear();
+  if (!exists()) {
+    return false;
+  }
+  File f = LittleFS.open(QVAULT_PATH_VAULT, "r");
+  if (!f) {
+    return false;
+  }
+  const size_t file_size = f.size();
+  if (file_size < kMinFileSize || file_size > kMinFileSize + QVAULT_MAX_PAYLOAD_BYTES) {
+    f.close();
+    return false;
+  }
+  out.resize(file_size);
+  const size_t n = f.read(out.data(), file_size);
+  f.close();
+  if (n != file_size) {
+    out.clear();
+    return false;
+  }
+  return true;
+}
+
+bool VaultStore::import_encrypted(const uint8_t* data, size_t len) {
+  if (!mounted_ || !validate_blob_structure(data, len)) {
+    return false;
+  }
+  lock();
+  if (!write_atomic(data, len)) {
+    return false;
+  }
+  lockout_ = {};
+  save_lockout();
+  return true;
+}
+
 bool VaultStore::add_entry(const VaultEntry& entry) {
   if (!unlocked_ || entries_.size() >= QVAULT_MAX_ENTRIES) {
     return false;
   }
   entries_.push_back(entry);
+  return save();
+}
+
+bool VaultStore::update_entry(size_t index, const VaultEntry& entry) {
+  if (!unlocked_ || index >= entries_.size()) {
+    return false;
+  }
+  entries_[index].clear();
+  entries_[index] = entry;
   return save();
 }
 

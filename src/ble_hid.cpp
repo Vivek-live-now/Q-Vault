@@ -24,7 +24,7 @@ constexpr uint8_t kKeyTab = 0x2B;
 constexpr uint8_t kReportIdKeyboard = 1;
 constexpr uint32_t kConfirmTimeoutMs = 30000U;
 
-// Standard USB/BLE HID keyboard report map (Report ID 1, 8-byte input report).
+// Standard BLE HID keyboard report map (Report ID 1, 8-byte input report).
 const uint8_t kHidReportMap[] = {
     0x05, 0x01, // USAGE_PAGE (Generic Desktop)
     0x09, 0x06, // USAGE (Keyboard)
@@ -117,6 +117,7 @@ bool ascii_to_hid(char c, uint8_t& mod, uint8_t& keycode) {
 NimBLEServer* g_server = nullptr;
 NimBLEHIDDevice* g_hid = nullptr;
 NimBLECharacteristic* g_input_report = nullptr;
+volatile uint16_t g_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 
 volatile bool* g_enabled_ptr = nullptr;
 volatile bool* g_conn_ptr = nullptr;
@@ -128,14 +129,31 @@ volatile uint32_t* g_pk_ptr = nullptr;
 volatile bool* g_dirty_ptr = nullptr;
 
 class QVaultServerCallbacks : public NimBLEServerCallbacks {
-  void onConnect(NimBLEServer* pServer) override {
-    (void)pServer;
-    if (g_conn_ptr) *g_conn_ptr = true;
-    if (g_auth_ptr) *g_auth_ptr = false;
-    if (g_dirty_ptr) *g_dirty_ptr = true;
+  void onConnect(NimBLEServer* pServer, ble_gap_conn_desc* desc) override {
+    if (desc != nullptr) {
+      g_conn_handle = desc->conn_handle;
+      // Reject stray connections if BLE was turned off before handshake finished.
+      if (!g_enabled_ptr || !*g_enabled_ptr) {
+        if (pServer != nullptr) pServer->disconnect(desc->conn_handle);
+        return;
+      }
+      // Fast 7.5ms-15ms HID connection interval so Android/Windows never drop keystrokes.
+      if (pServer != nullptr) {
+        pServer->updateConnParams(desc->conn_handle, 6, 12, 0, 200);
+      }
+      const bool already_sec = (desc->sec_state.encrypted && desc->sec_state.authenticated);
+      if (g_conn_ptr) *g_conn_ptr = true;
+      if (g_auth_ptr) *g_auth_ptr = already_sec;
+      if (g_dirty_ptr) *g_dirty_ptr = true;
+    } else {
+      if (g_conn_ptr) *g_conn_ptr = true;
+      if (g_auth_ptr) *g_auth_ptr = false;
+      if (g_dirty_ptr) *g_dirty_ptr = true;
+    }
   }
 
   void onDisconnect(NimBLEServer* pServer) override {
+    g_conn_handle = BLE_HS_CONN_HANDLE_NONE;
     if (g_conn_ptr) *g_conn_ptr = false;
     if (g_auth_ptr) *g_auth_ptr = false;
     if (g_pk_active_ptr) *g_pk_active_ptr = false;
@@ -151,7 +169,6 @@ class QVaultServerCallbacks : public NimBLEServerCallbacks {
 
 class QVaultSecurityCallbacks : public NimBLESecurityCallbacks {
   uint32_t onPassKeyRequest() override {
-    // Generate a random 6-digit passkey AND display it on screen for hosts that ask for it.
     const uint32_t pk = esp_random() % 1000000U;
     if (g_pk_ptr) *g_pk_ptr = pk;
     if (g_confirm_mode_ptr) *g_confirm_mode_ptr = false;
@@ -168,7 +185,6 @@ class QVaultSecurityCallbacks : public NimBLESecurityCallbacks {
   }
 
   bool onConfirmPIN(uint32_t pass_key) override {
-    // Numeric Comparison: display the 6-digit code and wait for explicit user confirmation.
     if (g_pk_ptr) *g_pk_ptr = pass_key;
     if (g_confirm_result_ptr) *g_confirm_result_ptr = 0;
     if (g_confirm_mode_ptr) *g_confirm_mode_ptr = true;
@@ -241,36 +257,43 @@ bool BleHid::start(int battery_pct) {
   g_pk_ptr = &passkey_;
   g_dirty_ptr = &dirty_;
 
-  NimBLEDevice::init(QVAULT_BLE_DEVICE_NAME);
-  NimBLEDevice::setPower(ESP_PWR_LVL_N0);
-  // DISPLAY_YESNO supports LESC Numeric Comparison (Android/Windows) AND Passkey Entry fallback.
-  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_YESNO);
-  NimBLEDevice::setSecurityAuth(true, true, true); // Bonding + MITM + LE Secure Connections
-  NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
-  NimBLEDevice::setSecurityRespKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
-  NimBLEDevice::setSecurityCallbacks(&g_sec_cbs);
+  if (!initialized_) {
+    // Initialize NimBLE exactly ONCE (on first user opt-in) so boot stays air-gapped
+    // and subsequent stop()/start() cycles preserve IRK, NVS bonds, and GATT handles.
+    NimBLEDevice::init(QVAULT_BLE_DEVICE_NAME);
+    NimBLEDevice::setPower(ESP_PWR_LVL_N0);
+    NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_YESNO);
+    NimBLEDevice::setSecurityAuth(true, true, true); // Bonding + MITM + LE Secure Connections
+    NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
+    NimBLEDevice::setSecurityRespKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
+    NimBLEDevice::setSecurityCallbacks(&g_sec_cbs);
 
-  g_server = NimBLEDevice::createServer();
-  g_server->setCallbacks(&g_server_cbs);
+    g_server = NimBLEDevice::createServer();
+    g_server->setCallbacks(&g_server_cbs);
 
-  g_hid = new NimBLEHIDDevice(g_server);
-  g_input_report = g_hid->inputReport(kReportIdKeyboard);
-  g_hid->manufacturer()->setValue(QVAULT_USB_MANUFACTURER);
-  g_hid->pnp(0x02, 0xE502, 0xA111, 0x0210);
-  g_hid->hidInfo(0x00, 0x01);
-  g_hid->reportMap(const_cast<uint8_t*>(kHidReportMap), sizeof(kHidReportMap));
-  g_hid->startServices();
+    g_hid = new NimBLEHIDDevice(g_server);
+    g_input_report = g_hid->inputReport(kReportIdKeyboard);
+    g_hid->manufacturer()->setValue(QVAULT_USB_MANUFACTURER);
+    g_hid->pnp(0x02, 0xE502, 0xA111, 0x0210);
+    g_hid->hidInfo(0x00, 0x01);
+    g_hid->reportMap(const_cast<uint8_t*>(kHidReportMap), sizeof(kHidReportMap));
+    g_hid->startServices();
+
+    NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+    adv->setAppearance(HID_KEYBOARD);
+    adv->addServiceUUID(g_hid->hidService()->getUUID());
+    adv->setScanResponse(true);
+
+    initialized_ = true;
+  }
 
   const uint8_t batt = (battery_pct < 0) ? 100 : (battery_pct > 100 ? 100 : static_cast<uint8_t>(battery_pct));
-  g_hid->setBatteryLevel(batt);
-
-  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
-  adv->setAppearance(HID_KEYBOARD);
-  adv->addServiceUUID(g_hid->hidService()->getUUID());
-  adv->setScanResponse(true);
+  if (g_hid != nullptr) {
+    g_hid->setBatteryLevel(batt);
+  }
 
   enabled_ = true;
-  adv->start();
+  NimBLEDevice::startAdvertising();
   return true;
 }
 
@@ -287,13 +310,15 @@ void BleHid::stop() {
   passkey_ = 0;
   dirty_ = true;
 
-  NimBLEDevice::stopAdvertising();
-  // false = preserve bonded host keys in NVS while shutting down BLE radio & freeing RAM.
-  NimBLEDevice::deinit(false);
+  if (!initialized_) {
+    return;
+  }
 
-  g_server = nullptr;
-  g_hid = nullptr;
-  g_input_report = nullptr;
+  NimBLEDevice::stopAdvertising();
+  if (g_server != nullptr && g_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+    g_server->disconnect(g_conn_handle);
+    g_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+  }
 }
 
 void BleHid::respond_confirm(bool accept) {
@@ -378,7 +403,7 @@ bool BleHid::type_macro(const char* username, const char* password, bool press_e
 }
 
 void BleHid::clear_bonds() {
-  if (enabled_) {
+  if (initialized_) {
     NimBLEDevice::deleteAllBonds();
   }
 }

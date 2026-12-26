@@ -16,7 +16,9 @@ enum class BleStatus : uint8_t {
 
 // On-demand BLE HID Keyboard using NimBLE with LE Secure Connections (SC),
 // MITM protection, Bonding, and DISPLAY_YESNO (Numeric Comparison / Passkey fallback).
-// Radio remains completely uninitialized/OFF until start() is called.
+// NimBLE is NOT initialized at boot (stays air-gapped until first start()).
+// Subsequent stop()/start() disconnect peers and stop/resume advertising WITHOUT
+// calling deinit(), keeping IRK/bond keys and GATT handles intact on Android & Windows.
 class BleHid {
  public:
   bool start(int battery_pct = 100);
@@ -26,28 +28,24 @@ class BleHid {
   bool is_ready() const;
   BleStatus status() const;
 
-  // True when NimBLE wants a 6-digit passkey / comparison code displayed.
   bool has_passkey() const { return passkey_active_; }
   bool needs_confirm() const { return confirm_mode_; }
   uint32_t passkey() const { return passkey_; }
 
-  // User decision for numeric comparison pairing (called from main loop).
   void respond_confirm(bool accept);
-
-  // Returns true once if connection/pairing state changed since the last call.
   bool consume_dirty();
 
-  // Sends keystrokes ONLY when connected AND authenticated+encrypted.
+  // Sends keystrokes ONLY when enabled, connected, AND authenticated+encrypted.
   bool type_string(const char* text);
   bool type_macro(const char* username, const char* password, bool press_enter);
 
-  // Drop stored BLE bonds (useful when resetting/retiring a paired host).
   void clear_bonds();
 
  private:
   bool send_hid_key(uint8_t modifier, uint8_t keycode);
   void send_release_all();
 
+  bool initialized_ = false;
   bool enabled_ = false;
   volatile bool connected_ = false;
   volatile bool authenticated_ = false;

@@ -20,11 +20,11 @@
 #endif
 
 // Firmware & Vault Format Version
-#define QVAULT_FW_VERSION        "0.2.1"
+#define QVAULT_FW_VERSION        "0.2.2"
 #define QVAULT_FORMAT_VERSION    1U
 #define QVAULT_KDF_PBKDF2_SHA256 1U
 #define QVAULT_USB_PRODUCT_NAME  "Q-Vault"
-#define QVAULT_USB_MANUFACTURER  "Q-Vault"
+#define QVAULT_USB_MANUFACTURER  "Q-Labs"
 #define QVAULT_BLE_DEVICE_NAME   "Q-Vault"
 
 // KDF Parameters
@@ -69,6 +69,6 @@
 // Onboard IMU (BMI270 via M5.Imu) — orientation-independent shake-to-lock
 #define QVAULT_SHAKE_LOCK_ENABLED 1
 #define QVAULT_SHAKE_THRESHOLD_G  2.6f
-#define QVAULT_BLE_KEY_DELAY_MS   10U
+#define QVAULT_BLE_KEY_DELAY_MS   18U
 
 #endif // QVAULT_CONFIG_H

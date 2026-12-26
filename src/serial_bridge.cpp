@@ -110,6 +110,8 @@ bool SerialBridge::handle_line(vault::VaultStore& vault, bool hid_ready, ble::Bl
       resp["ble_bonded"] = ble->last_bonded();
       resp["ble_enc"] = ble->last_encrypted();
       resp["ble_auth"] = ble->last_authenticated();
+      resp["ble_conn_n"] = ble->connect_count();
+      resp["ble_auth_fail_n"] = ble->auth_fail_count();
     }
     if (vault.is_unlocked()) {
       resp["entries"] = vault.entry_count();

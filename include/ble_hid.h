@@ -34,6 +34,8 @@ class BleHid {
 
   void respond_confirm(bool accept);
   bool consume_dirty();
+  // Call periodically from main loop to send a deferred Security Request on bonded reconnects.
+  void poll();
 
   // Sends keystrokes ONLY when enabled, connected, AND authenticated+encrypted.
   bool type_string(const char* text);
@@ -44,6 +46,8 @@ class BleHid {
   bool last_bonded() const { return last_bonded_; }
   bool last_encrypted() const { return last_encrypted_; }
   bool last_authenticated() const { return authenticated_; }
+  uint32_t connect_count() const { return connect_count_; }
+  uint32_t auth_fail_count() const { return auth_fail_count_; }
 
  private:
   bool send_hid_key(uint8_t modifier, uint8_t keycode);
@@ -60,6 +64,10 @@ class BleHid {
   volatile int8_t confirm_result_ = 0; // 0=waiting, 1=accept, -1=reject
   volatile uint32_t passkey_ = 0;
   volatile bool dirty_ = false;
+  volatile bool sec_req_pending_ = false;
+  volatile uint32_t conn_time_ms_ = 0;
+  volatile uint32_t connect_count_ = 0;
+  volatile uint32_t auth_fail_count_ = 0;
 };
 
 } // namespace qvault::ble

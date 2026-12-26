@@ -483,6 +483,7 @@ void loop() {
   }
 
   // Handle asynchronous BLE state updates safely on the main loop thread.
+  g_ble.poll();
   if (g_ble.consume_dirty()) {
     touch_activity();
     if (g_ble.has_passkey() && g_screen != Screen::BlePasskey) {

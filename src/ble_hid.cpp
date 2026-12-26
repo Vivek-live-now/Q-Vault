@@ -129,6 +129,10 @@ volatile bool* g_confirm_mode_ptr = nullptr;
 volatile int8_t* g_confirm_result_ptr = nullptr;
 volatile uint32_t* g_pk_ptr = nullptr;
 volatile bool* g_dirty_ptr = nullptr;
+volatile bool* g_sec_req_pending_ptr = nullptr;
+volatile uint32_t* g_conn_time_ptr = nullptr;
+volatile uint32_t* g_conn_count_ptr = nullptr;
+volatile uint32_t* g_auth_fail_ptr = nullptr;
 
 class QVaultServerCallbacks : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer* pServer, ble_gap_conn_desc* desc) override {
@@ -140,16 +144,27 @@ class QVaultServerCallbacks : public NimBLEServerCallbacks {
         return;
       }
       const bool already_sec = (desc->sec_state.encrypted && desc->sec_state.authenticated);
+      if (g_conn_count_ptr) ++(*g_conn_count_ptr);
       if (g_conn_ptr) *g_conn_ptr = true;
       if (g_enc_ptr) *g_enc_ptr = desc->sec_state.encrypted;
       if (g_bonded_ptr) *g_bonded_ptr = desc->sec_state.bonded;
       if (g_auth_ptr) *g_auth_ptr = already_sec;
+      if (g_conn_time_ptr) *g_conn_time_ptr = millis();
+      if (g_sec_req_pending_ptr) {
+        // Schedule a gentle Slave Security Request from main loop ONLY for already-bonded peers
+        // that haven't initiated re-encryption on their own after 250ms.
+        const bool is_bonded = NimBLEDevice::isBonded(NimBLEAddress(desc->peer_id_addr));
+        *g_sec_req_pending_ptr = (!already_sec && is_bonded);
+      }
       if (g_dirty_ptr) *g_dirty_ptr = true;
       if (already_sec && pServer != nullptr) {
         pServer->updateConnParams(desc->conn_handle, 6, 12, 0, 200);
       }
     } else {
+      if (g_conn_count_ptr) ++(*g_conn_count_ptr);
       if (g_conn_ptr) *g_conn_ptr = true;
+      if (g_enc_ptr) *g_enc_ptr = false;
+      if (g_bonded_ptr) *g_bonded_ptr = false;
       if (g_auth_ptr) *g_auth_ptr = false;
       if (g_dirty_ptr) *g_dirty_ptr = true;
     }
@@ -158,10 +173,13 @@ class QVaultServerCallbacks : public NimBLEServerCallbacks {
   void onDisconnect(NimBLEServer* pServer) override {
     g_conn_handle = BLE_HS_CONN_HANDLE_NONE;
     if (g_conn_ptr) *g_conn_ptr = false;
+    if (g_enc_ptr) *g_enc_ptr = false;
+    if (g_bonded_ptr) *g_bonded_ptr = false;
     if (g_auth_ptr) *g_auth_ptr = false;
     if (g_pk_active_ptr) *g_pk_active_ptr = false;
     if (g_confirm_mode_ptr) *g_confirm_mode_ptr = false;
     if (g_confirm_result_ptr) *g_confirm_result_ptr = -1;
+    if (g_sec_req_pending_ptr) *g_sec_req_pending_ptr = false;
     if (g_pk_ptr) *g_pk_ptr = 0;
     if (g_dirty_ptr) *g_dirty_ptr = true;
     if (g_enabled_ptr && *g_enabled_ptr && pServer != nullptr) {
@@ -223,10 +241,12 @@ class QVaultSecurityCallbacks : public NimBLESecurityCallbacks {
     if (g_confirm_mode_ptr) *g_confirm_mode_ptr = false;
     if (g_confirm_result_ptr) *g_confirm_result_ptr = 0;
     if (g_pk_active_ptr) *g_pk_active_ptr = false;
+    if (g_sec_req_pending_ptr) *g_sec_req_pending_ptr = false;
     if (g_pk_ptr) *g_pk_ptr = 0;
     if (g_enc_ptr) *g_enc_ptr = enc;
     if (g_bonded_ptr) *g_bonded_ptr = bonded;
     if (g_auth_ptr) *g_auth_ptr = ok;
+    if (!ok && g_auth_fail_ptr) ++(*g_auth_fail_ptr);
     if (g_dirty_ptr) *g_dirty_ptr = true;
 
     if (ok && g_server != nullptr && desc != nullptr) {
@@ -266,6 +286,10 @@ bool BleHid::start(int battery_pct) {
   g_confirm_result_ptr = &confirm_result_;
   g_pk_ptr = &passkey_;
   g_dirty_ptr = &dirty_;
+  g_sec_req_pending_ptr = &sec_req_pending_;
+  g_conn_time_ptr = &conn_time_ms_;
+  g_conn_count_ptr = &connect_count_;
+  g_auth_fail_ptr = &auth_fail_count_;
 
   if (!initialized_) {
     // Initialize NimBLE exactly ONCE (on first user opt-in) so boot stays air-gapped
@@ -292,7 +316,12 @@ bool BleHid::start(int battery_pct) {
     NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
     adv->setAppearance(HID_KEYBOARD);
     adv->addServiceUUID(g_hid->hidService()->getUUID());
+    adv->setName(QVAULT_BLE_DEVICE_NAME);
     adv->setScanResponse(true);
+    adv->setMinInterval(0x20); // 20 ms fast reconnect advertising
+    adv->setMaxInterval(0x40); // 40 ms
+    adv->setMinPreferred(0x06);
+    adv->setMaxPreferred(0x12);
 
     initialized_ = true;
   }
@@ -315,8 +344,11 @@ void BleHid::stop() {
   enabled_ = false;
   connected_ = false;
   authenticated_ = false;
+  last_bonded_ = false;
+  last_encrypted_ = false;
   passkey_active_ = false;
   confirm_mode_ = false;
+  sec_req_pending_ = false;
   passkey_ = 0;
   dirty_ = true;
 
@@ -350,6 +382,20 @@ bool BleHid::consume_dirty() {
   if (!dirty_) return false;
   dirty_ = false;
   return true;
+}
+
+void BleHid::poll() {
+  if (!enabled_ || !connected_ || authenticated_ || passkey_active_ || !sec_req_pending_) {
+    return;
+  }
+  if (g_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+    sec_req_pending_ = false;
+    return;
+  }
+  if ((millis() - conn_time_ms_) >= 250U) {
+    sec_req_pending_ = false;
+    NimBLEDevice::startSecurity(g_conn_handle);
+  }
 }
 
 bool BleHid::send_hid_key(uint8_t modifier, uint8_t keycode) {
@@ -415,8 +461,10 @@ bool BleHid::type_macro(const char* username, const char* password, bool press_e
 void BleHid::clear_bonds() {
   if (initialized_) {
     NimBLEDevice::deleteAllBonds();
-    last_bonded_ = false;
   }
+  last_bonded_ = false;
+  last_encrypted_ = false;
+  authenticated_ = false;
 }
 
 int BleHid::bond_count() const {
@@ -431,6 +479,7 @@ bool BleHid::is_ready() const { return false; }
 BleStatus BleHid::status() const { return BleStatus::Off; }
 void BleHid::respond_confirm(bool accept) { (void)accept; }
 bool BleHid::consume_dirty() { return false; }
+void BleHid::poll() {}
 bool BleHid::type_string(const char* text) { (void)text; return false; }
 bool BleHid::type_macro(const char* u, const char* p, bool e) { (void)u; (void)p; (void)e; return false; }
 void BleHid::clear_bonds() {}

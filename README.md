@@ -19,14 +19,14 @@ Zero-knowledge DIY hardware password manager and password generator for the **M5
 - **Python companion & offline recovery CLI** ([tools/qvault_cli.py](tools/qvault_cli.py))
 - **Air-gapped by default** (Wi-Fi and BLE left uninitialized)
 
-### Phase 2 — Wireless, Security Polish & QoL (Implemented in v0.2.0)
-- **On-demand BLE HID** (`NimBLE-Arduino`, **LE Secure Connections + MITM + Bonding + `DISPLAY_ONLY` 6-digit passkey**). Radio stays completely OFF until enabled from `HOME`, and shuts down immediately on lock/auto-lock/shake-lock (bonds preserved in NVS)
-- **Custom USB device name (`Q-Vault`)** in Android/PC physical keyboard settings
-- **Safer `User+Tab+Pass` macro** (no auto-Enter to prevent accidental submits in single-line fields)
-- **BMI270 shake-to-lock** (orientation-independent acceleration magnitude while unlocked)
-- **On-device `Change PIN`** (re-wraps existing 256-bit DEK with fresh salt) & **`Save Last Gen`** (saves generated password directly from `HOME`)
-- **PBKDF2 timing readout** (`last_unlock_ms` in `dev-info`) for tuning `QVAULT_KDF_ITERATIONS`
-- **`rewrap` CLI command** to protect offline `.qvault` backups with a strong passphrase (`600,000` iterations default)
+### Phase 2 — Wireless, IMU Security, Themes & Power (v0.3.0)
+- **Scrambled IMU Tilt Keypad (default):** 3×4 numeric grid shuffled via `esp_fill_random()` on every unlock to defeat both **click-count acoustic attacks** and **wrist-tilt shoulder surfing**. Accelerometer-driven (no gyro drift) with EMA smoothing, border hysteresis, 55 ms press-freeze, `Hold A` re-center, and `Hold B` instant mode toggle (`IMU Scramb` / `IMU Fixed` / `Classic`)
+- **Settings page (`/settings.json`):** Accessible from `HOME` or `Hold B` on the Lock screen — zero secrets stored
+- **5 Themes (`Sakura` default):** `Sakura`, `Matcha`, `Boba`, `Cyber`, and `Retro` with live preview
+- **Soft constant-pitch audio:** `M5.Speaker` (`Soft` default / `Chime` / `Mute`) — identical tone & duration on every PIN digit so audio never leaks the PIN
+- **Energy efficiency:** Dynamic CPU scaling (`Eco 80 MHz` default / `160 MHz` / `240 MHz`) with automatic **240 MHz boost strictly during PBKDF2**, brightness control (`20–95%`), idle screen dimming, and smart sleep (deep sleep on battery when Lock screen is idle & radio/USB off; screen-off when USB-connected)
+- **On-demand BLE HID** (`NimBLE-Arduino`, **LE Secure Connections + MITM + Bonding + Numeric Comparison**). Radio stays OFF until enabled from `HOME`, shuts down on lock/auto-lock/shake-lock *(Note: some Android phones suppress auto-reconnect after peripheral-initiated disconnect — tap `Q-Vault` in Bluetooth settings to reconnect silently using the saved bond)*
+- **Custom USB names (`Q-Vault` / `Q-Labs Q-Vault`)**, safer no-auto-Enter `User+Tab+Pass` macro, **BMI270 shake-to-lock**, **`Change PIN`**, **`Save Last Gen`**, `last_unlock_ms` telemetry (`1,450 ms` at `15,000` iter), and **`rewrap`** CLI (`600,000` iter default for offline backups)
 
 ### Phase 3 — Passkeys & Hardware Hardening (Planned)
 - **Diceware passphrases** (embedded EFF wordlist) & **TOTP 2FA codes** (RFC 6238 with USB time sync)

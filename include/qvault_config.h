@@ -20,7 +20,7 @@
 #endif
 
 // Firmware & Vault Format Version
-#define QVAULT_FW_VERSION        "0.2.4"
+#define QVAULT_FW_VERSION        "0.3.0"
 #define QVAULT_FORMAT_VERSION    1U
 #define QVAULT_KDF_PBKDF2_SHA256 1U
 #define QVAULT_USB_PRODUCT_NAME  "Q-Vault"
@@ -51,6 +51,7 @@
 #define QVAULT_PATH_TMP          "/vault.tmp"
 #define QVAULT_PATH_BAK          "/vault.bak"
 #define QVAULT_PATH_LOCKOUT      "/lockout.dat"
+#define QVAULT_PATH_SETTINGS     "/settings.json"
 
 // Security policy
 #define QVAULT_AUTO_LOCK_MS      (60UL * 1000UL)

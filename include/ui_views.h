@@ -6,13 +6,17 @@
 #include <stdint.h>
 #include <vector>
 
+#include "app_settings.h"
 #include "ble_hid.h"
 #include "crypto_core.h"
+#include "imu_keypad.h"
 #include "vault_store.h"
 
 namespace qvault::ui {
 
 void begin();
+void set_theme(settings::ThemeId id);
+void set_brightness_pct(uint8_t pct);
 
 void draw_lock_screen(bool has_vault,
                       uint32_t failed_attempts,
@@ -27,6 +31,20 @@ void draw_pin_screen(const char* title,
                      uint8_t current_digit,
                      int battery_pct,
                      const char* status_msg = nullptr);
+
+void draw_imu_pin_screen(const char* title,
+                         const int8_t* layout,
+                         uint8_t hovered_cell,
+                         bool scrambled,
+                         size_t filled_len,
+                         size_t total_len,
+                         int battery_pct,
+                         const char* status_msg = nullptr);
+
+void draw_settings_screen(const settings::AppSettings& s,
+                          size_t selected,
+                          int battery_pct,
+                          const char* status_msg = nullptr);
 
 void draw_home_menu(size_t selected,
                     size_t entry_count,

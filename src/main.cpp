@@ -1,14 +1,19 @@
 #include <Arduino.h>
 #include <M5Unified.h>
+#include <driver/gpio.h>
+#include <esp_sleep.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "app_settings.h"
 #include "ble_hid.h"
 #include "crypto_core.h"
 #include "hid_output.h"
+#include "imu_keypad.h"
 #include "qvault_config.h"
 #include "serial_bridge.h"
+#include "sound_fx.h"
 #include "ui_views.h"
 #include "vault_store.h"
 
@@ -27,20 +32,26 @@ enum class Screen : uint8_t {
   EntryList = 7,
   EntryDetail = 8,
   Generator = 9,
-  BlePasskey = 10
+  BlePasskey = 10,
+  Settings = 11
 };
 
 qvault::vault::VaultStore g_vault;
 qvault::hid::HidOutput g_hid;
 qvault::ble::BleHid g_ble;
 qvault::serial::SerialBridge g_serial;
+qvault::settings::AppSettings g_settings;
+qvault::keypad::ImuKeypad g_keypad;
 
 Screen g_screen = Screen::Lock;
 Screen g_prev_screen = Screen::HomeMenu;
+Screen g_settings_return = Screen::Lock;
 uint32_t g_last_activity_ms = 0;
 uint32_t g_last_cd_sec = 0;
 bool g_needs_redraw = true;
 bool g_use_ble = false;
+bool g_dimmed = false;
+bool g_screen_off = false;
 
 // PIN entry buffers (always zeroized after use/cancel/lock)
 char g_pin_first[kPinLen + 1] = {0};
@@ -52,6 +63,7 @@ uint8_t g_pin_digit = 0;
 size_t g_home_idx = 0;
 size_t g_entry_idx = 0;
 size_t g_action_idx = 0;
+size_t g_settings_idx = 0;
 bool g_reveal_pass = false;
 bool g_confirm_del = false;
 
@@ -70,8 +82,44 @@ int battery_percent() {
   return M5.Power.getBatteryLevel();
 }
 
+void apply_cpu_mode() {
+  const uint32_t target = qvault::settings::cpu_mhz(g_settings.cpu);
+  if (getCpuFrequencyMhz() != target) {
+    setCpuFrequencyMhz(target);
+  }
+}
+
+struct ScopedCpuBoost {
+  uint32_t prev_mhz;
+  ScopedCpuBoost() : prev_mhz(getCpuFrequencyMhz()) {
+    if (prev_mhz < 240U) {
+      setCpuFrequencyMhz(240U);
+    }
+  }
+  ~ScopedCpuBoost() {
+    if (getCpuFrequencyMhz() != prev_mhz) {
+      setCpuFrequencyMhz(prev_mhz);
+    }
+  }
+};
+
+void apply_all_settings() {
+  qvault::ui::set_theme(g_settings.theme);
+  if (!g_screen_off && !g_dimmed) {
+    qvault::ui::set_brightness_pct(g_settings.brightness_pct);
+  }
+  qvault::sound::set_mode(g_settings.sound);
+  apply_cpu_mode();
+}
+
 void touch_activity() {
   g_last_activity_ms = millis();
+  if (g_dimmed || g_screen_off) {
+    g_dimmed = false;
+    g_screen_off = false;
+    qvault::ui::set_brightness_pct(g_settings.brightness_pct);
+    g_needs_redraw = true;
+  }
 }
 
 void clear_pin_buffers() {
@@ -92,6 +140,12 @@ void set_status(const char* msg) {
   }
   strncpy(g_status, msg, sizeof(g_status) - 1);
   g_status[sizeof(g_status) - 1] = '\0';
+}
+
+bool is_pin_screen(Screen s) {
+  return s == Screen::PinSetup || s == Screen::PinConfirm ||
+         s == Screen::PinUnlock || s == Screen::PinChangeNew ||
+         s == Screen::PinChangeConfirm;
 }
 
 bool active_type_string(const char* text, const char** err_out) {
@@ -176,12 +230,16 @@ void lock_and_clear(const char* reason = "") {
   set_status(reason);
   g_screen = Screen::Lock;
   g_needs_redraw = true;
+  qvault::sound::play_lock();
 }
 
 void begin_pin_screen(Screen target, const char* msg = "") {
   qvault::crypto::zeroize(g_pin_buf, sizeof(g_pin_buf));
   g_pin_pos = 0;
   g_pin_digit = 0;
+  if (g_settings.keypad != qvault::settings::KeypadMode::Classic) {
+    g_keypad.reset(g_settings.keypad == qvault::settings::KeypadMode::ImuScrambled);
+  }
   set_status(msg);
   g_screen = target;
   g_needs_redraw = true;
@@ -201,18 +259,24 @@ void submit_pin(uint32_t now) {
         kPinLen);
     if (!match) {
       clear_pin_buffers();
+      qvault::sound::play_error();
       begin_pin_screen(Screen::PinSetup, "PIN mismatch");
       return;
     }
 
-    qvault::ui::draw_notice("CREATING", "Deriving key...", "Please wait");
-    const bool ok = g_vault.create_new(
-        reinterpret_cast<const uint8_t*>(g_pin_buf), kPinLen);
+    qvault::ui::draw_notice("CREATING", "Deriving key...", "240 MHz boost");
+    bool ok = false;
+    {
+      ScopedCpuBoost boost;
+      ok = g_vault.create_new(reinterpret_cast<const uint8_t*>(g_pin_buf), kPinLen);
+    }
     clear_pin_buffers();
     if (!ok) {
+      qvault::sound::play_error();
       set_status("Create failed");
       g_screen = Screen::Lock;
     } else {
+      qvault::sound::play_unlock_ok();
       set_status("");
       g_home_idx = 0;
       g_screen = Screen::HomeMenu;
@@ -234,14 +298,20 @@ void submit_pin(uint32_t now) {
         kPinLen);
     if (!match) {
       clear_pin_buffers();
+      qvault::sound::play_error();
       begin_pin_screen(Screen::PinChangeNew, "PIN mismatch");
       return;
     }
 
-    qvault::ui::draw_notice("UPDATING", "Re-wrapping DEK...", "Please wait");
-    const bool ok = g_vault.change_secret(
-        reinterpret_cast<const uint8_t*>(g_pin_buf), kPinLen);
+    qvault::ui::draw_notice("UPDATING", "Re-wrapping DEK...", "240 MHz boost");
+    bool ok = false;
+    {
+      ScopedCpuBoost boost;
+      ok = g_vault.change_secret(reinterpret_cast<const uint8_t*>(g_pin_buf), kPinLen);
+    }
     clear_pin_buffers();
+    if (ok) qvault::sound::play_unlock_ok();
+    else qvault::sound::play_error();
     set_status(ok ? "PIN updated" : "Change failed");
     g_home_idx = 0;
     g_screen = Screen::HomeMenu;
@@ -250,18 +320,23 @@ void submit_pin(uint32_t now) {
   }
 
   if (g_screen == Screen::PinUnlock) {
-    qvault::ui::draw_notice("UNLOCKING", "Deriving key...", "Please wait");
-    const auto st = g_vault.unlock(
-        reinterpret_cast<const uint8_t*>(g_pin_buf), kPinLen, now);
+    qvault::ui::draw_notice("UNLOCKING", "Deriving key...", "240 MHz boost");
+    qvault::vault::UnlockStatus st;
+    {
+      ScopedCpuBoost boost;
+      st = g_vault.unlock(reinterpret_cast<const uint8_t*>(g_pin_buf), kPinLen, now);
+    }
     clear_pin_buffers();
 
     switch (st) {
       case qvault::vault::UnlockStatus::Ok:
+        qvault::sound::play_unlock_ok();
         set_status("");
         g_home_idx = 0;
         g_screen = Screen::HomeMenu;
         break;
       case qvault::vault::UnlockStatus::AuthFailed: {
+        qvault::sound::play_error();
         char msg[32] = {0};
         snprintf(msg, sizeof(msg), "Wrong PIN (%lu/%u)",
                  static_cast<unsigned long>(g_vault.failed_attempts()),
@@ -271,18 +346,22 @@ void submit_pin(uint32_t now) {
         break;
       }
       case qvault::vault::UnlockStatus::CooldownActive:
+        qvault::sound::play_error();
         set_status("Cooldown active");
         g_screen = Screen::Lock;
         break;
       case qvault::vault::UnlockStatus::Wiped:
+        qvault::sound::play_error();
         set_status("Vault wiped!");
         g_screen = Screen::Lock;
         break;
       case qvault::vault::UnlockStatus::NotInitialized:
+        qvault::sound::play_error();
         set_status("No vault found");
         g_screen = Screen::Lock;
         break;
       case qvault::vault::UnlockStatus::Corrupted:
+        qvault::sound::play_error();
         set_status("Vault corrupted");
         g_screen = Screen::Lock;
         break;
@@ -301,29 +380,90 @@ void handle_pin_input(uint32_t now) {
     g_needs_redraw = true;
     return;
   }
+
+  // Allow switching keypad mode on the fly via Hold B (handy on bumpy rides!).
+  if (M5.BtnB.wasHold()) {
+    touch_activity();
+    qvault::sound::play_nav_tick();
+    qvault::settings::cycle_keypad(g_settings);
+    qvault::settings::save(g_settings);
+    if (g_settings.keypad != qvault::settings::KeypadMode::Classic) {
+      g_keypad.reset(g_settings.keypad == qvault::settings::KeypadMode::ImuScrambled);
+    }
+    set_status(qvault::settings::keypad_name(g_settings.keypad));
+    g_needs_redraw = true;
+    return;
+  }
+
+  if (g_settings.keypad != qvault::settings::KeypadMode::Classic) {
+    if (g_keypad.update(now)) {
+      g_needs_redraw = true;
+    }
+    if (M5.BtnA.wasHold()) {
+      touch_activity();
+      g_keypad.calibrate_center();
+      set_status("Centered");
+      g_needs_redraw = true;
+    } else if (M5.BtnA.wasClicked()) {
+      touch_activity();
+      qvault::sound::play_key_click();
+      const uint8_t cell = g_keypad.stable_cell(now);
+      const int8_t code = g_keypad.key_at(cell);
+      if (code >= 0) {
+        if (g_pin_pos < kPinLen) {
+          g_pin_buf[g_pin_pos++] = static_cast<char>('0' + code);
+          g_pin_buf[g_pin_pos] = '\0';
+          if (g_pin_pos >= kPinLen) {
+            submit_pin(now);
+            return;
+          }
+          set_status("");
+          g_needs_redraw = true;
+        }
+      } else if (code == qvault::keypad::kKeyBackspace) {
+        if (g_pin_pos > 0) {
+          --g_pin_pos;
+          g_pin_buf[g_pin_pos] = '\0';
+          g_needs_redraw = true;
+        }
+      } else if (code == qvault::keypad::kKeyOk) {
+        if (g_pin_pos >= kPinLen) {
+          submit_pin(now);
+        } else {
+          set_status("Need 6 digits");
+          g_needs_redraw = true;
+        }
+      }
+    } else if (M5.BtnB.wasClicked()) {
+      touch_activity();
+      qvault::sound::play_key_click();
+      if (g_pin_pos > 0) {
+        --g_pin_pos;
+        g_pin_buf[g_pin_pos] = '\0';
+        g_needs_redraw = true;
+      } else {
+        clear_pin_buffers();
+        set_status("");
+        g_screen = changing ? Screen::HomeMenu : Screen::Lock;
+        g_needs_redraw = true;
+      }
+    }
+    return;
+  }
+
+  // Classic button-cycling fallback mode.
   if (M5.BtnA.wasHold()) {
     touch_activity();
     g_pin_digit = (g_pin_digit == 0) ? 9 : static_cast<uint8_t>(g_pin_digit - 1);
     g_needs_redraw = true;
   } else if (M5.BtnA.wasClicked()) {
     touch_activity();
+    qvault::sound::play_key_click();
     g_pin_digit = static_cast<uint8_t>((g_pin_digit + 1) % 10);
     g_needs_redraw = true;
-  } else if (M5.BtnB.wasHold()) {
-    touch_activity();
-    if (g_pin_pos > 0) {
-      --g_pin_pos;
-      g_pin_buf[g_pin_pos] = '\0';
-      g_pin_digit = 0;
-      g_needs_redraw = true;
-    } else {
-      clear_pin_buffers();
-      set_status("");
-      g_screen = changing ? Screen::HomeMenu : Screen::Lock;
-      g_needs_redraw = true;
-    }
   } else if (M5.BtnB.wasClicked()) {
     touch_activity();
+    qvault::sound::play_key_click();
     g_pin_buf[g_pin_pos++] = static_cast<char>('0' + g_pin_digit);
     g_pin_buf[g_pin_pos] = '\0';
     g_pin_digit = 0;
@@ -344,7 +484,7 @@ void save_generated_to_vault() {
   qvault::vault::VaultEntry entry{};
   snprintf(entry.label, sizeof(entry.label), "Gen #%lu",
            static_cast<unsigned long>(g_vault.entry_count() + 1));
-  strncpy(entry.username, "", sizeof(entry.username) - 1);
+  entry.username[0] = '\0';
   strncpy(entry.password, g_generated, sizeof(entry.password) - 1);
   entry.password[sizeof(entry.password) - 1] = '\0';
   strncpy(entry.notes, "Generated on M5StickS3", sizeof(entry.notes) - 1);
@@ -377,24 +517,24 @@ void handle_entry_action() {
   const char* err = nullptr;
 
   switch (g_action_idx) {
-    case 0: // Type password
+    case 0:
       set_status(active_type_string(entry.password, &err) ? "Pass typed" : err);
       g_confirm_del = false;
       break;
-    case 1: // Type username
+    case 1:
       set_status(active_type_string(entry.username, &err) ? "User typed" : err);
       g_confirm_del = false;
       break;
-    case 2: // User + Tab + Pass (NO auto-Enter to avoid accidental submits)
+    case 2:
       set_status(active_type_macro(entry.username, entry.password, false, &err) ? "Macro typed" : err);
       g_confirm_del = false;
       break;
-    case 3: // Reveal / hide
+    case 3:
       g_reveal_pass = !g_reveal_pass;
       g_confirm_del = false;
       set_status("");
       break;
-    case 4: // Delete (2-step confirmation)
+    case 4:
       if (!g_confirm_del) {
         g_confirm_del = true;
         set_status("Tap B again to del");
@@ -415,7 +555,7 @@ void handle_entry_action() {
 
 void check_shake_to_lock(uint32_t now) {
 #if QVAULT_SHAKE_LOCK_ENABLED
-  if (!g_vault.is_unlocked()) {
+  if (!g_vault.is_unlocked() || is_pin_screen(g_screen)) {
     return;
   }
   if ((now - g_last_imu_ms) < 120U) {
@@ -443,6 +583,86 @@ void check_shake_to_lock(uint32_t now) {
 #endif
 }
 
+void handle_idle_power(uint32_t now) {
+  const uint32_t idle_ms = now - g_last_activity_ms;
+  const uint32_t auto_lock_ms = static_cast<uint32_t>(g_settings.auto_lock_sec) * 1000U;
+
+  // Auto-lock, stop BLE, and zeroize sensitive RAM after inactivity (paused during BLE pairing).
+  if (g_screen != Screen::Lock && g_screen != Screen::BlePasskey && idle_ms > auto_lock_ms) {
+    lock_and_clear("Auto-locked");
+    return;
+  }
+
+  if (g_screen != Screen::Lock || g_settings.sleep_sec == 0) {
+    return;
+  }
+
+  const uint32_t sleep_ms = static_cast<uint32_t>(g_settings.sleep_sec) * 1000U;
+  const uint32_t dim_ms = sleep_ms / 2U;
+
+  if (!g_screen_off && idle_ms >= sleep_ms) {
+    // Only deep-sleep on battery when no USB CDC host is attached and BLE is off.
+    if (!Serial && !g_ble.is_enabled()) {
+      M5.Display.setBrightness(0);
+      M5.Display.sleep();
+      esp_sleep_enable_ext0_wakeup(static_cast<gpio_num_t>(QVAULT_BTN_A_PIN), 0);
+      esp_deep_sleep_start();
+    } else {
+      g_screen_off = true;
+      M5.Display.setBrightness(0);
+    }
+  } else if (!g_dimmed && !g_screen_off && idle_ms >= dim_ms) {
+    g_dimmed = true;
+    const uint8_t raw = qvault::settings::brightness_to_raw(g_settings.brightness_pct);
+    M5.Display.setBrightness(raw > 40 ? static_cast<uint8_t>(raw / 4) : 12);
+  }
+}
+
+void handle_settings_input() {
+  if (M5.BtnPWR.wasClicked() || M5.BtnB.wasHold()) {
+    touch_activity();
+    qvault::sound::play_nav_tick();
+    qvault::settings::save(g_settings);
+    set_status("");
+    g_screen = g_settings_return;
+    g_needs_redraw = true;
+    return;
+  }
+  if (M5.BtnA.wasHold()) {
+    touch_activity();
+    qvault::sound::play_nav_tick();
+    g_settings_idx = (g_settings_idx == 0) ? 7 : (g_settings_idx - 1);
+    g_needs_redraw = true;
+  } else if (M5.BtnA.wasClicked()) {
+    touch_activity();
+    qvault::sound::play_nav_tick();
+    g_settings_idx = (g_settings_idx + 1) % 8;
+    g_needs_redraw = true;
+  } else if (M5.BtnB.wasClicked()) {
+    touch_activity();
+    switch (g_settings_idx) {
+      case 0: qvault::settings::cycle_theme(g_settings); break;
+      case 1: qvault::settings::cycle_brightness(g_settings); break;
+      case 2: qvault::settings::cycle_sound(g_settings); break;
+      case 3: qvault::settings::cycle_keypad(g_settings); break;
+      case 4: qvault::settings::cycle_cpu(g_settings); break;
+      case 5: qvault::settings::cycle_auto_lock(g_settings); break;
+      case 6: qvault::settings::cycle_sleep(g_settings); break;
+      case 7:
+        qvault::settings::save(g_settings);
+        set_status("");
+        g_screen = g_settings_return;
+        g_needs_redraw = true;
+        return;
+    }
+    apply_all_settings();
+    qvault::settings::save(g_settings);
+    qvault::sound::play_nav_tick();
+    set_status("Saved");
+    g_needs_redraw = true;
+  }
+}
+
 } // namespace
 
 void setup() {
@@ -450,13 +670,17 @@ void setup() {
   cfg.fallback_board = m5::board_t::board_M5StickS3;
   cfg.internal_imu = true;
   cfg.internal_rtc = false;
-  cfg.internal_spk = false;
+  cfg.internal_spk = true;
   cfg.internal_mic = false;
   M5.begin(cfg);
 
   // Wi-Fi is never initialized. BLE remains OFF until explicitly enabled from HomeMenu.
-  qvault::ui::begin();
   g_vault.begin();
+  qvault::settings::load(g_settings);
+  qvault::ui::begin();
+  qvault::sound::begin();
+  apply_all_settings();
+
   g_hid.begin();
   g_serial.begin(115200);
 
@@ -482,7 +706,6 @@ void loop() {
     }
   }
 
-  // Handle asynchronous BLE state updates safely on the main loop thread.
   g_ble.poll();
   if (g_ble.consume_dirty()) {
     touch_activity();
@@ -496,13 +719,16 @@ void loop() {
     g_needs_redraw = true;
   }
 
-  // Shake-to-lock using onboard BMI270 IMU (while unlocked).
   check_shake_to_lock(now);
+  handle_idle_power(now);
 
-  // Auto-lock, stop BLE, and zeroize sensitive RAM after inactivity (paused during active BLE pairing).
-  if (g_screen != Screen::Lock && g_screen != Screen::BlePasskey &&
-      (now - g_last_activity_ms) > QVAULT_AUTO_LOCK_MS) {
-    lock_and_clear("Auto-locked");
+  // If screen is off (USB-connected sleep), swallow first button click purely to wake it.
+  if (g_screen_off) {
+    if (M5.BtnA.wasClicked() || M5.BtnB.wasClicked() || M5.BtnPWR.wasClicked()) {
+      touch_activity();
+    }
+    delay(20);
+    return;
   }
 
   switch (g_screen) {
@@ -512,8 +738,17 @@ void loop() {
         g_last_cd_sec = cd_sec;
         g_needs_redraw = true;
       }
-      if (M5.BtnA.wasClicked()) {
+      if (M5.BtnB.wasHold()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
+        g_settings_return = Screen::Lock;
+        g_settings_idx = 0;
+        set_status("");
+        g_screen = Screen::Settings;
+        g_needs_redraw = true;
+      } else if (M5.BtnA.wasClicked()) {
+        touch_activity();
+        qvault::sound::play_nav_tick();
         if (cd_sec > 0) {
           set_status("Wait for cooldown");
           g_needs_redraw = true;
@@ -521,10 +756,11 @@ void loop() {
           begin_pin_screen(Screen::PinUnlock, "");
         } else {
           clear_pin_buffers();
-          begin_pin_screen(Screen::PinSetup, "Choose 6-digit PIN");
+          begin_pin_screen(Screen::PinSetup, "");
         }
       } else if (M5.BtnB.wasClicked()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
         g_screen = Screen::Generator;
         regen_password();
       }
@@ -537,6 +773,10 @@ void loop() {
     case Screen::PinChangeNew:
     case Screen::PinChangeConfirm:
       handle_pin_input(now);
+      break;
+
+    case Screen::Settings:
+      handle_settings_input();
       break;
 
     case Screen::BlePasskey:
@@ -564,18 +804,20 @@ void loop() {
 
     case Screen::HomeMenu: {
       const bool has_gen = (g_generated[0] != '\0');
-      const size_t count = has_gen ? 7 : 6;
+      const size_t count = has_gen ? 8 : 7;
       if (g_home_idx >= count) g_home_idx = 0;
 
       if (M5.BtnPWR.wasClicked()) {
         lock_and_clear("");
       } else if (M5.BtnA.wasClicked()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
         g_home_idx = (g_home_idx + 1) % count;
         set_status("");
         g_needs_redraw = true;
       } else if (M5.BtnB.wasClicked()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
         if (g_home_idx == 0) {
           g_entry_idx = 0;
           g_screen = Screen::EntryList;
@@ -604,11 +846,16 @@ void loop() {
             set_status(g_use_ble ? "Output: BLE" : "Output: USB");
           }
         } else if (g_home_idx == 4) {
-          clear_pin_buffers();
-          begin_pin_screen(Screen::PinChangeNew, "Enter new 6-digit PIN");
+          g_settings_return = Screen::HomeMenu;
+          g_settings_idx = 0;
+          set_status("");
+          g_screen = Screen::Settings;
         } else if (g_home_idx == 5) {
-          lock_and_clear("");
+          clear_pin_buffers();
+          begin_pin_screen(Screen::PinChangeNew, "");
         } else if (g_home_idx == 6) {
+          lock_and_clear("");
+        } else if (g_home_idx == 7) {
           save_generated_to_vault();
         }
         g_needs_redraw = true;
@@ -622,6 +869,7 @@ void loop() {
         lock_and_clear("");
       } else if (M5.BtnB.wasHold()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
         set_status("");
         g_screen = Screen::HomeMenu;
         g_needs_redraw = true;
@@ -634,14 +882,17 @@ void loop() {
         }
       } else if (M5.BtnA.wasHold()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
         g_entry_idx = (g_entry_idx == 0) ? (count - 1) : (g_entry_idx - 1);
         g_needs_redraw = true;
       } else if (M5.BtnA.wasClicked()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
         g_entry_idx = (g_entry_idx + 1) % count;
         g_needs_redraw = true;
       } else if (M5.BtnB.wasClicked()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
         g_action_idx = 0;
         g_reveal_pass = false;
         g_confirm_del = false;
@@ -657,6 +908,7 @@ void loop() {
         lock_and_clear("");
       } else if (M5.BtnB.wasHold()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
         g_reveal_pass = false;
         g_confirm_del = false;
         set_status("");
@@ -664,6 +916,7 @@ void loop() {
         g_needs_redraw = true;
       } else if (M5.BtnA.wasClicked()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
         g_action_idx = (g_action_idx + 1) % 5;
         g_confirm_del = false;
         g_needs_redraw = true;
@@ -676,8 +929,8 @@ void loop() {
     case Screen::Generator:
       if (M5.BtnPWR.wasClicked()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
         if (g_vault.is_unlocked()) {
-          // Keep g_generated in RAM strictly while unlocked so HomeMenu offers "Save Last Gen".
           set_status("Use Save Last Gen");
           g_screen = Screen::HomeMenu;
         } else {
@@ -697,12 +950,15 @@ void loop() {
         g_needs_redraw = true;
       } else if (M5.BtnA.wasClicked()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
         regen_password();
       } else if (M5.BtnB.wasHold()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
         cycle_length();
       } else if (M5.BtnB.wasClicked()) {
         touch_activity();
+        qvault::sound::play_nav_tick();
         cycle_mode();
       }
       break;
@@ -711,6 +967,8 @@ void loop() {
   if (g_needs_redraw) {
     g_needs_redraw = false;
     const int batt = battery_percent();
+    const bool use_imu = (g_settings.keypad != qvault::settings::KeypadMode::Classic);
+    const bool scramb = (g_settings.keypad == qvault::settings::KeypadMode::ImuScrambled);
     switch (g_screen) {
       case Screen::Lock: {
         const uint32_t cd_sec = (g_vault.cooldown_remaining_ms(now) + 999U) / 1000U;
@@ -723,19 +981,42 @@ void loop() {
         break;
       }
       case Screen::PinSetup:
-        qvault::ui::draw_pin_screen("SETUP PIN", "Create 6-digit PIN", g_pin_pos, kPinLen, g_pin_digit, batt, g_status);
+        if (use_imu) {
+          qvault::ui::draw_imu_pin_screen("SETUP PIN", g_keypad.layout(), g_keypad.hovered_cell(), scramb, g_pin_pos, kPinLen, batt, g_status);
+        } else {
+          qvault::ui::draw_pin_screen("SETUP PIN", "Create 6-digit PIN", g_pin_pos, kPinLen, g_pin_digit, batt, g_status);
+        }
         break;
       case Screen::PinConfirm:
-        qvault::ui::draw_pin_screen("CONFIRM PIN", "Enter PIN again", g_pin_pos, kPinLen, g_pin_digit, batt, g_status);
+        if (use_imu) {
+          qvault::ui::draw_imu_pin_screen("CONFIRM", g_keypad.layout(), g_keypad.hovered_cell(), scramb, g_pin_pos, kPinLen, batt, g_status);
+        } else {
+          qvault::ui::draw_pin_screen("CONFIRM PIN", "Enter PIN again", g_pin_pos, kPinLen, g_pin_digit, batt, g_status);
+        }
         break;
       case Screen::PinUnlock:
-        qvault::ui::draw_pin_screen("UNLOCK", "Enter your PIN", g_pin_pos, kPinLen, g_pin_digit, batt, g_status);
+        if (use_imu) {
+          qvault::ui::draw_imu_pin_screen("UNLOCK", g_keypad.layout(), g_keypad.hovered_cell(), scramb, g_pin_pos, kPinLen, batt, g_status);
+        } else {
+          qvault::ui::draw_pin_screen("UNLOCK", "Enter your PIN", g_pin_pos, kPinLen, g_pin_digit, batt, g_status);
+        }
         break;
       case Screen::PinChangeNew:
-        qvault::ui::draw_pin_screen("NEW PIN", "New 6-digit PIN", g_pin_pos, kPinLen, g_pin_digit, batt, g_status);
+        if (use_imu) {
+          qvault::ui::draw_imu_pin_screen("NEW PIN", g_keypad.layout(), g_keypad.hovered_cell(), scramb, g_pin_pos, kPinLen, batt, g_status);
+        } else {
+          qvault::ui::draw_pin_screen("NEW PIN", "New 6-digit PIN", g_pin_pos, kPinLen, g_pin_digit, batt, g_status);
+        }
         break;
       case Screen::PinChangeConfirm:
-        qvault::ui::draw_pin_screen("CONFIRM PIN", "Re-enter new PIN", g_pin_pos, kPinLen, g_pin_digit, batt, g_status);
+        if (use_imu) {
+          qvault::ui::draw_imu_pin_screen("CONFIRM", g_keypad.layout(), g_keypad.hovered_cell(), scramb, g_pin_pos, kPinLen, batt, g_status);
+        } else {
+          qvault::ui::draw_pin_screen("CONFIRM PIN", "Re-enter new PIN", g_pin_pos, kPinLen, g_pin_digit, batt, g_status);
+        }
+        break;
+      case Screen::Settings:
+        qvault::ui::draw_settings_screen(g_settings, g_settings_idx, batt, g_status);
         break;
       case Screen::HomeMenu:
         qvault::ui::draw_home_menu(

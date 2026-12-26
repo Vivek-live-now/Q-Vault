@@ -10,15 +10,8 @@ namespace qvault::ui {
 
 namespace {
 
-constexpr uint16_t kBg = TFT_BLACK;
-constexpr uint16_t kCard = 0x10A2;
-constexpr uint16_t kSel = 0x0250;
-constexpr uint16_t kAccent = 0x07FF; // Cyan
-constexpr uint16_t kOk = 0x07E0;     // Green
-constexpr uint16_t kWarn = 0xFD20;   // Amber
-constexpr uint16_t kDanger = 0xF800; // Red
-constexpr uint16_t kMuted = 0x8410;  // Gray
-constexpr uint16_t kText = TFT_WHITE;
+settings::ThemeId g_theme_id = settings::ThemeId::Sakura;
+settings::ThemeColors g_t = settings::theme_colors(settings::ThemeId::Sakura);
 
 const char* mode_label(crypto::PasswordMode mode) {
   switch (mode) {
@@ -46,13 +39,25 @@ const char* ble_status_label(ble::BleStatus st) {
   return "OFF";
 }
 
+void draw_petal_dot(int cx, int cy, uint16_t color) {
+  auto& d = M5.Display;
+  d.fillCircle(cx, cy - 2, 1, color);
+  d.fillCircle(cx, cy + 2, 1, color);
+  d.fillCircle(cx - 2, cy, 1, color);
+  d.fillCircle(cx + 2, cy, 1, color);
+}
+
 void draw_header(const char* title, int battery_pct, bool locked_badge) {
   auto& d = M5.Display;
-  d.fillRect(0, 0, d.width(), 24, kCard);
-  d.setTextColor(kAccent, kCard);
+  d.fillRect(0, 0, d.width(), 22, g_t.card);
+  d.setTextColor(g_t.accent, g_t.card);
   d.setTextSize(1);
-  d.setCursor(6, 8);
+  d.setCursor(6, 7);
   d.print(title);
+
+  if (g_theme_id == settings::ThemeId::Sakura) {
+    draw_petal_dot(d.width() - 44, 11, g_t.accent);
+  }
 
   char right[16] = {0};
   if (battery_pct >= 0) {
@@ -60,20 +65,20 @@ void draw_header(const char* title, int battery_pct, bool locked_badge) {
   } else {
     snprintf(right, sizeof(right), locked_badge ? "LCK" : "OK");
   }
-  d.setTextColor(locked_badge ? kWarn : kOk, kCard);
-  d.setCursor(d.width() - 32, 8);
+  d.setTextColor(locked_badge ? g_t.warn : g_t.ok, g_t.card);
+  d.setCursor(d.width() - 32, 7);
   d.print(right);
 }
 
 void draw_footer(const char* left, const char* right) {
   auto& d = M5.Display;
-  const int y = d.height() - 20;
-  d.fillRect(0, y, d.width(), 20, kCard);
+  const int y = d.height() - 18;
+  d.fillRect(0, y, d.width(), 18, g_t.card);
   d.setTextSize(1);
-  d.setTextColor(kMuted, kCard);
-  d.setCursor(5, y + 6);
+  d.setTextColor(g_t.muted, g_t.card);
+  d.setCursor(5, y + 5);
   d.print(left);
-  d.setCursor(d.width() / 2 + 2, y + 6);
+  d.setCursor(d.width() / 2 + 2, y + 5);
   d.print(right);
 }
 
@@ -102,8 +107,18 @@ void print_clipped(int x, int y, const char* text, size_t max_chars, uint16_t fg
 
 void begin() {
   M5.Display.setRotation(0); // Portrait 135x240 on M5StickS3
-  M5.Display.setBrightness(96);
-  M5.Display.fillScreen(kBg);
+  set_theme(settings::ThemeId::Sakura);
+  set_brightness_pct(70);
+  M5.Display.fillScreen(g_t.bg);
+}
+
+void set_theme(settings::ThemeId id) {
+  g_theme_id = id;
+  g_t = settings::theme_colors(id);
+}
+
+void set_brightness_pct(uint8_t pct) {
+  M5.Display.setBrightness(settings::brightness_to_raw(pct));
 }
 
 void draw_lock_screen(bool has_vault,
@@ -112,28 +127,33 @@ void draw_lock_screen(bool has_vault,
                       int battery_pct,
                       const char* status_msg) {
   auto& d = M5.Display;
-  d.fillScreen(kBg);
+  d.fillScreen(g_t.bg);
   draw_header("Q-VAULT", battery_pct, true);
 
+  if (g_theme_id == settings::ThemeId::Sakura) {
+    draw_petal_dot(118, 44, g_t.accent);
+    draw_petal_dot(106, 56, g_t.muted);
+  }
+
   d.setTextSize(2);
-  d.setTextColor(kText, kBg);
-  d.setCursor(16, 42);
+  d.setTextColor(g_t.text, g_t.bg);
+  d.setCursor(14, 42);
   d.print("LOCKED");
 
   d.setTextSize(1);
-  d.setTextColor(kOk, kBg);
+  d.setTextColor(g_t.ok, g_t.bg);
   d.setCursor(10, 68);
   d.print("AIR-GAP: RADIO OFF");
 
-  d.setTextColor(kMuted, kBg);
+  d.setTextColor(g_t.muted, g_t.bg);
   d.setCursor(10, 88);
   d.print(has_vault ? "Vault: Present" : "Vault: Not created");
 
   d.setCursor(10, 104);
-  d.printf("FW: v%s", QVAULT_FW_VERSION);
+  d.printf("FW: v%s  %s", QVAULT_FW_VERSION, settings::theme_name(g_theme_id));
 
   if (failed_attempts > 0) {
-    d.setTextColor(kDanger, kBg);
+    d.setTextColor(g_t.danger, g_t.bg);
     d.setCursor(10, 126);
     d.printf("Failed: %lu/%u",
              static_cast<unsigned long>(failed_attempts),
@@ -141,20 +161,23 @@ void draw_lock_screen(bool has_vault,
   }
 
   if (cooldown_sec > 0) {
-    d.setTextColor(kWarn, kBg);
+    d.setTextColor(g_t.warn, g_t.bg);
     d.setCursor(10, 146);
     d.printf("Wait: %lu s", static_cast<unsigned long>(cooldown_sec));
   } else {
-    d.setTextColor(kAccent, kBg);
+    d.setTextColor(g_t.accent, g_t.bg);
     d.setCursor(10, 146);
     d.print(has_vault ? "BtnA: Unlock PIN" : "BtnA: Create Vault");
-    d.setCursor(10, 164);
+    d.setCursor(10, 162);
     d.print("BtnB: Pass Gen");
+    d.setTextColor(g_t.muted, g_t.bg);
+    d.setCursor(10, 178);
+    d.print("Hold B: Settings");
   }
 
   if (status_msg != nullptr && status_msg[0] != '\0') {
-    d.setTextColor(kWarn, kBg);
-    d.setCursor(10, 190);
+    d.setTextColor(g_t.warn, g_t.bg);
+    d.setCursor(10, 198);
     d.print(status_msg);
   }
 
@@ -169,55 +192,187 @@ void draw_pin_screen(const char* title,
                      int battery_pct,
                      const char* status_msg) {
   auto& d = M5.Display;
-  d.fillScreen(kBg);
+  d.fillScreen(g_t.bg);
   draw_header(title, battery_pct, true);
 
   d.setTextSize(1);
-  d.setTextColor(kMuted, kBg);
-  d.setCursor(10, 34);
+  d.setTextColor(g_t.muted, g_t.bg);
+  d.setCursor(10, 32);
   if (subtitle != nullptr) d.print(subtitle);
 
   const int slot_w = 17;
   const int gap = 4;
   const int total_w = static_cast<int>(total_len) * slot_w + static_cast<int>(total_len - 1) * gap;
   const int start_x = (d.width() - total_w) / 2;
-  const int slot_y = 66;
+  const int slot_y = 64;
 
   for (size_t i = 0; i < total_len; ++i) {
     const int x = start_x + static_cast<int>(i) * (slot_w + gap);
     const bool is_active = (i == filled_len);
-    const uint16_t border = is_active ? kAccent : (i < filled_len ? kOk : kMuted);
-    d.fillRoundRect(x, slot_y, slot_w, 30, 3, kCard);
+    const uint16_t border = is_active ? g_t.accent : (i < filled_len ? g_t.ok : g_t.muted);
+    d.fillRoundRect(x, slot_y, slot_w, 30, 3, g_t.card);
     d.drawRoundRect(x, slot_y, slot_w, 30, 3, border);
 
     d.setTextSize(2);
     if (i < filled_len) {
-      d.setTextColor(kOk, kCard);
+      d.setTextColor(g_t.ok, g_t.card);
       d.setCursor(x + 3, slot_y + 7);
       d.print("*");
     } else if (is_active) {
-      d.setTextColor(kText, kCard);
+      d.setTextColor(g_t.text, g_t.card);
       d.setCursor(x + 3, slot_y + 7);
       d.printf("%u", static_cast<unsigned>(current_digit));
     }
   }
 
   d.setTextSize(1);
-  d.setTextColor(kMuted, kBg);
-  d.setCursor(10, 118);
+  d.setTextColor(g_t.muted, g_t.bg);
+  d.setCursor(10, 114);
   d.print("A: +1   Hold A: -1");
-  d.setCursor(10, 134);
-  d.print("B: Next Hold B: Back");
-  d.setCursor(10, 150);
+  d.setCursor(10, 130);
+  d.print("B: Next Hold B: Mode");
+  d.setCursor(10, 146);
   d.print("PWR: Cancel");
 
   if (status_msg != nullptr && status_msg[0] != '\0') {
-    d.setTextColor(kWarn, kBg);
+    d.setTextColor(g_t.warn, g_t.bg);
     d.setCursor(10, 180);
     d.print(status_msg);
   }
 
   draw_footer("A:DIGIT", "B:OK");
+}
+
+void draw_imu_pin_screen(const char* title,
+                         const int8_t* layout,
+                         uint8_t hovered_cell,
+                         bool scrambled,
+                         size_t filled_len,
+                         size_t total_len,
+                         int battery_pct,
+                         const char* status_msg) {
+  auto& d = M5.Display;
+  d.fillScreen(g_t.bg);
+  draw_header(title, battery_pct, true);
+
+  // PIN dots bar across top.
+  const int dot_gap = 15;
+  const int dots_w = static_cast<int>(total_len - 1) * dot_gap;
+  const int dot_x0 = (d.width() - dots_w) / 2;
+  for (size_t i = 0; i < total_len; ++i) {
+    const int cx = dot_x0 + static_cast<int>(i) * dot_gap;
+    if (i < filled_len) {
+      d.fillCircle(cx, 33, 4, g_t.ok);
+    } else {
+      d.drawCircle(cx, 33, 4, g_t.muted);
+    }
+  }
+
+  // 3x4 IMU-driven keypad grid.
+  constexpr int kCellW = 39;
+  constexpr int kCellH = 31;
+  constexpr int kGap = 4;
+  const int grid_w = 3 * kCellW + 2 * kGap;
+  const int x0 = (d.width() - grid_w) / 2;
+  const int y0 = 46;
+
+  for (uint8_t i = 0; i < 12; ++i) {
+    const int col = i % 3;
+    const int row = i / 3;
+    const int x = x0 + col * (kCellW + kGap);
+    const int y = y0 + row * (kCellH + kGap);
+    const bool active = (i == hovered_cell);
+    const uint16_t bg = active ? g_t.sel : g_t.card;
+    const uint16_t border = active ? g_t.accent : g_t.card;
+    d.fillRoundRect(x, y, kCellW, kCellH, 5, bg);
+    if (active) {
+      d.drawRoundRect(x, y, kCellW, kCellH, 5, border);
+    }
+
+    const int8_t code = (layout != nullptr) ? layout[i] : 0;
+    if (code >= 0) {
+      d.setTextSize(2);
+      d.setTextColor(active ? g_t.text : g_t.accent, bg);
+      d.setCursor(x + 14, y + 8);
+      d.printf("%d", static_cast<int>(code));
+    } else if (code == keypad::kKeyBackspace) {
+      d.setTextSize(1);
+      d.setTextColor(active ? g_t.warn : g_t.muted, bg);
+      d.setCursor(x + 10, y + 12);
+      d.print("DEL");
+    } else {
+      d.setTextSize(1);
+      d.setTextColor(active ? g_t.ok : g_t.muted, bg);
+      d.setCursor(x + 13, y + 12);
+      d.print("OK");
+    }
+  }
+
+  d.setTextSize(1);
+  if (status_msg != nullptr && status_msg[0] != '\0') {
+    d.setTextColor(g_t.warn, g_t.bg);
+    d.setCursor(8, 190);
+    d.print(status_msg);
+  } else {
+    d.setTextColor(g_t.muted, g_t.bg);
+    d.setCursor(8, 190);
+    d.print(scrambled ? "TILT:AIM  HOLD A:CTR" : "FIXED     HOLD A:CTR");
+  }
+  d.setTextColor(g_t.muted, g_t.bg);
+  d.setCursor(8, 204);
+  d.print("Hold B: Mode PWR:Exit");
+
+  draw_footer("A:TAP", "B:DEL");
+}
+
+void draw_settings_screen(const settings::AppSettings& s,
+                          size_t selected,
+                          int battery_pct,
+                          const char* status_msg) {
+  auto& d = M5.Display;
+  d.fillScreen(g_t.bg);
+  draw_header("SETTINGS", battery_pct, false);
+
+  char row_theme[26] = {0};
+  char row_bright[26] = {0};
+  char row_sound[26] = {0};
+  char row_pad[26] = {0};
+  char row_cpu[26] = {0};
+  char row_lock[26] = {0};
+  char row_sleep[26] = {0};
+
+  snprintf(row_theme, sizeof(row_theme), "Theme: %s", settings::theme_name(s.theme));
+  snprintf(row_bright, sizeof(row_bright), "Bright: %u%%", static_cast<unsigned>(s.brightness_pct));
+  snprintf(row_sound, sizeof(row_sound), "Sound: %s", settings::sound_name(s.sound));
+  snprintf(row_pad, sizeof(row_pad), "Pad: %s", settings::keypad_name(s.keypad));
+  snprintf(row_cpu, sizeof(row_cpu), "CPU: %s", settings::cpu_name(s.cpu));
+  snprintf(row_lock, sizeof(row_lock), "Lock: %us", static_cast<unsigned>(s.auto_lock_sec));
+  if (s.sleep_sec == 0) snprintf(row_sleep, sizeof(row_sleep), "Sleep: Off");
+  else snprintf(row_sleep, sizeof(row_sleep), "Sleep: %us", static_cast<unsigned>(s.sleep_sec));
+
+  const char* items[8] = {
+      row_theme, row_bright, row_sound, row_pad, row_cpu, row_lock, row_sleep, "< Back"};
+
+  int y = 26;
+  d.setTextSize(1);
+  for (size_t i = 0; i < 8; ++i) {
+    const bool active = (i == selected);
+    const uint16_t bg = active ? g_t.sel : g_t.card;
+    d.fillRoundRect(5, y, d.width() - 10, 20, 4, bg);
+    if (active) {
+      d.drawRoundRect(5, y, d.width() - 10, 20, 4, g_t.accent);
+    }
+    print_clipped(10, y + 6, items[i], 20, active ? g_t.text : g_t.muted, bg);
+    y += 22;
+  }
+
+  if (status_msg != nullptr && status_msg[0] != '\0') {
+    d.setTextColor(g_t.ok, g_t.bg);
+    d.setCursor(8, 205);
+    d.print(status_msg);
+  }
+
+  draw_footer("A:NEXT", "B:SET");
 }
 
 void draw_home_menu(size_t selected,
@@ -229,7 +384,7 @@ void draw_home_menu(size_t selected,
                     int battery_pct,
                     const char* status_msg) {
   auto& d = M5.Display;
-  d.fillScreen(kBg);
+  d.fillScreen(g_t.bg);
   draw_header(use_ble ? "HOME [BLE]" : "HOME [USB]", battery_pct, false);
 
   char vault_label[24] = {0};
@@ -241,33 +396,34 @@ void draw_home_menu(size_t selected,
   char out_label[24] = {0};
   snprintf(out_label, sizeof(out_label), "Type via: %s", use_ble ? "BLE" : "USB");
 
-  const char* items[7] = {
+  const char* items[8] = {
       vault_label,
       "Pass Gen",
       ble_label,
       out_label,
+      "Settings",
       "Change PIN",
       "Lock Now",
       "Save Last Gen"};
-  const size_t count = has_saved_gen ? 7 : 6;
+  const size_t count = has_saved_gen ? 8 : 7;
 
-  int y = 30;
+  int y = 26;
   d.setTextSize(1);
   for (size_t i = 0; i < count; ++i) {
     const bool active = (i == selected);
-    const uint16_t bg = active ? kSel : kCard;
-    d.fillRoundRect(6, y, d.width() - 12, 21, 4, bg);
+    const uint16_t bg = active ? g_t.sel : g_t.card;
+    d.fillRoundRect(6, y, d.width() - 12, 19, 4, bg);
     if (active) {
-      d.drawRoundRect(6, y, d.width() - 12, 21, 4, kAccent);
+      d.drawRoundRect(6, y, d.width() - 12, 19, 4, g_t.accent);
     }
-    d.setTextColor(active ? kText : kMuted, bg);
-    d.setCursor(14, y + 7);
+    d.setTextColor(active ? g_t.text : g_t.muted, bg);
+    d.setCursor(12, y + 6);
     d.print(items[i]);
-    y += 23;
+    y += 21;
   }
 
-  d.setTextColor(usb_ready ? kOk : kWarn, kBg);
-  d.setCursor(8, 194);
+  d.setTextColor(usb_ready ? g_t.ok : g_t.warn, g_t.bg);
+  d.setCursor(8, 200);
   if (status_msg != nullptr && status_msg[0] != '\0') {
     d.print(status_msg);
   } else {
@@ -282,12 +438,12 @@ void draw_entry_list(const std::vector<vault::VaultEntry>& entries,
                      bool use_ble,
                      int battery_pct) {
   auto& d = M5.Display;
-  d.fillScreen(kBg);
+  d.fillScreen(g_t.bg);
   draw_header(use_ble ? "ENTRIES [BLE]" : "ENTRIES [USB]", battery_pct, false);
 
   if (entries.empty()) {
     d.setTextSize(1);
-    d.setTextColor(kMuted, kBg);
+    d.setTextColor(g_t.muted, g_t.bg);
     d.setCursor(12, 82);
     d.print("No entries yet.");
     d.setCursor(12, 102);
@@ -305,15 +461,15 @@ void draw_entry_list(const std::vector<vault::VaultEntry>& entries,
   }
 
   d.setTextSize(1);
-  int y = 32;
+  int y = 30;
   for (size_t i = start; i < entries.size() && i < start + kMaxVisible; ++i) {
     const bool active = (i == selected);
-    const uint16_t bg = active ? kSel : kCard;
+    const uint16_t bg = active ? g_t.sel : g_t.card;
     d.fillRoundRect(6, y, d.width() - 12, 24, 4, bg);
     if (active) {
-      d.drawRoundRect(6, y, d.width() - 12, 24, 4, kAccent);
+      d.drawRoundRect(6, y, d.width() - 12, 24, 4, g_t.accent);
     }
-    print_clipped(12, y + 8, entries[i].label, 18, active ? kText : kMuted, bg);
+    print_clipped(12, y + 8, entries[i].label, 18, active ? g_t.text : g_t.muted, bg);
     y += 26;
   }
 
@@ -328,21 +484,21 @@ void draw_entry_detail(const vault::VaultEntry& entry,
                        int battery_pct,
                        const char* status_msg) {
   auto& d = M5.Display;
-  d.fillScreen(kBg);
+  d.fillScreen(g_t.bg);
   draw_header(use_ble ? "ENTRY [BLE]" : "ENTRY [USB]", battery_pct, false);
 
   d.setTextSize(1);
-  print_clipped(8, 30, entry.label, 19, kAccent, kBg);
-  print_clipped(8, 44, entry.username, 19, kMuted, kBg);
+  print_clipped(8, 28, entry.label, 19, g_t.accent, g_t.bg);
+  print_clipped(8, 42, entry.username, 19, g_t.muted, g_t.bg);
 
-  d.fillRoundRect(6, 60, d.width() - 12, 34, 4, kCard);
+  d.fillRoundRect(6, 58, d.width() - 12, 34, 4, g_t.card);
   if (reveal_password) {
-    print_clipped(12, 72, entry.password, 18, kOk, kCard);
+    print_clipped(12, 70, entry.password, 18, g_t.ok, g_t.card);
   } else {
     char masked[24] = {0};
     snprintf(masked, sizeof(masked), "******** (%u)", static_cast<unsigned>(strlen(entry.password)));
-    d.setTextColor(kText, kCard);
-    d.setCursor(12, 72);
+    d.setTextColor(g_t.text, g_t.card);
+    d.setCursor(12, 70);
     d.print(masked);
   }
 
@@ -353,19 +509,19 @@ void draw_entry_detail(const vault::VaultEntry& entry,
       reveal_password ? "Hide Pass" : "Reveal Pass",
       confirm_delete ? "CONFIRM DEL?" : "Delete Entry"};
 
-  int y = 102;
+  int y = 100;
   for (size_t i = 0; i < 5; ++i) {
     const bool active = (i == action_idx);
-    const uint16_t bg = active ? (i == 4 && confirm_delete ? kDanger : kSel) : kCard;
+    const uint16_t bg = active ? (i == 4 && confirm_delete ? g_t.danger : g_t.sel) : g_t.card;
     d.fillRoundRect(8, y, d.width() - 16, 18, 3, bg);
-    d.setTextColor(active ? kText : kMuted, bg);
+    d.setTextColor(active ? g_t.text : g_t.muted, bg);
     d.setCursor(14, y + 5);
     d.print(actions[i]);
     y += 20;
   }
 
   if (status_msg != nullptr && status_msg[0] != '\0') {
-    d.setTextColor(kOk, kBg);
+    d.setTextColor(g_t.ok, g_t.bg);
     d.setCursor(8, 204);
     d.print(status_msg);
   }
@@ -382,26 +538,26 @@ void draw_generator_screen(const char* password,
                            int battery_pct,
                            const char* status_msg) {
   auto& d = M5.Display;
-  d.fillScreen(kBg);
+  d.fillScreen(g_t.bg);
   draw_header(use_ble ? "GEN [BLE]" : "GEN [USB]", battery_pct, false);
 
   d.setTextSize(1);
-  d.setTextColor(kAccent, kBg);
-  d.setCursor(8, 32);
+  d.setTextColor(g_t.accent, g_t.bg);
+  d.setCursor(8, 30);
   d.printf("%s  LEN:%u", mode_label(mode), static_cast<unsigned>(length));
 
-  d.setTextColor(entropy_bits >= 80.0f ? kOk : kWarn, kBg);
-  d.setCursor(8, 48);
+  d.setTextColor(entropy_bits >= 80.0f ? g_t.ok : g_t.warn, g_t.bg);
+  d.setCursor(8, 46);
   d.printf("Entropy: ~%.0f bits", static_cast<double>(entropy_bits));
 
-  d.fillRoundRect(6, 66, d.width() - 12, 82, 6, kCard);
-  d.setTextColor(kText, kCard);
+  d.fillRoundRect(6, 64, d.width() - 12, 82, 6, g_t.card);
+  d.setTextColor(g_t.text, g_t.card);
   d.setTextSize(1);
   if (password != nullptr) {
     const size_t n = strlen(password);
     constexpr size_t kCols = 18;
-    int y = 78;
-    for (size_t i = 0; i < n && y < 138; i += kCols) {
+    int y = 76;
+    for (size_t i = 0; i < n && y < 136; i += kCols) {
       char line[kCols + 1] = {0};
       const size_t take = (n - i < kCols) ? (n - i) : kCols;
       memcpy(line, password + i, take);
@@ -411,16 +567,16 @@ void draw_generator_screen(const char* password,
     }
   }
 
-  d.setTextColor(kMuted, kBg);
-  d.setCursor(8, 156);
+  d.setTextColor(g_t.muted, g_t.bg);
+  d.setCursor(8, 154);
   d.print(use_ble ? "Hold A: BLE Type" : "Hold A: USB Type");
-  d.setCursor(8, 170);
+  d.setCursor(8, 168);
   d.print("Hold B: Length");
-  d.setCursor(8, 184);
+  d.setCursor(8, 182);
   d.print(vault_unlocked ? "PWR: Back (Save)" : "PWR: Back");
 
   if (status_msg != nullptr && status_msg[0] != '\0') {
-    d.setTextColor(kOk, kBg);
+    d.setTextColor(g_t.ok, g_t.bg);
     d.setCursor(8, 200);
     d.print(status_msg);
   }
@@ -430,11 +586,11 @@ void draw_generator_screen(const char* password,
 
 void draw_ble_passkey_screen(uint32_t passkey, bool needs_confirm, int battery_pct) {
   auto& d = M5.Display;
-  d.fillScreen(kBg);
+  d.fillScreen(g_t.bg);
   draw_header(needs_confirm ? "BLE CONFIRM" : "BLE PAIR", battery_pct, false);
 
   d.setTextSize(1);
-  d.setTextColor(kMuted, kBg);
+  d.setTextColor(g_t.muted, g_t.bg);
   d.setCursor(10, 40);
   if (needs_confirm) {
     d.print("Match this code on");
@@ -446,18 +602,18 @@ void draw_ble_passkey_screen(uint32_t passkey, bool needs_confirm, int battery_p
     d.print("on your phone / PC:");
   }
 
-  d.fillRoundRect(10, 82, d.width() - 20, 48, 6, kCard);
-  d.drawRoundRect(10, 82, d.width() - 20, 48, 6, kAccent);
+  d.fillRoundRect(10, 82, d.width() - 20, 48, 6, g_t.card);
+  d.drawRoundRect(10, 82, d.width() - 20, 48, 6, g_t.accent);
   d.setTextSize(3);
-  d.setTextColor(kOk, kCard);
+  d.setTextColor(g_t.ok, g_t.card);
   d.setCursor(16, 94);
   d.printf("%06lu", static_cast<unsigned long>(passkey));
 
   d.setTextSize(1);
-  d.setTextColor(kWarn, kBg);
+  d.setTextColor(g_t.warn, g_t.bg);
   d.setCursor(10, 148);
   d.print("LESC + MITM active");
-  d.setTextColor(kMuted, kBg);
+  d.setTextColor(g_t.muted, g_t.bg);
   d.setCursor(10, 168);
   if (needs_confirm) {
     d.print("BtnB: YES (Match)");
@@ -472,15 +628,15 @@ void draw_ble_passkey_screen(uint32_t passkey, bool needs_confirm, int battery_p
 
 void draw_notice(const char* title, const char* line1, const char* line2) {
   auto& d = M5.Display;
-  d.fillScreen(kBg);
+  d.fillScreen(g_t.bg);
   draw_header(title, -1, false);
 
   d.setTextSize(1);
-  d.setTextColor(kText, kBg);
+  d.setTextColor(g_t.text, g_t.bg);
   d.setCursor(10, 82);
   if (line1 != nullptr) d.print(line1);
 
-  d.setTextColor(kMuted, kBg);
+  d.setTextColor(g_t.muted, g_t.bg);
   d.setCursor(10, 108);
   if (line2 != nullptr) d.print(line2);
 

@@ -428,34 +428,46 @@ void draw_generator_screen(const char* password,
   draw_footer("A:NEW", "B:MODE");
 }
 
-void draw_ble_passkey_screen(uint32_t passkey, int battery_pct) {
+void draw_ble_passkey_screen(uint32_t passkey, bool needs_confirm, int battery_pct) {
   auto& d = M5.Display;
   d.fillScreen(kBg);
-  draw_header("BLE PAIR", battery_pct, false);
+  draw_header(needs_confirm ? "BLE CONFIRM" : "BLE PAIR", battery_pct, false);
 
   d.setTextSize(1);
   d.setTextColor(kMuted, kBg);
-  d.setCursor(10, 44);
-  d.print("Enter this passkey");
-  d.setCursor(10, 58);
-  d.print("on your phone / PC:");
+  d.setCursor(10, 40);
+  if (needs_confirm) {
+    d.print("Match this code on");
+    d.setCursor(10, 54);
+    d.print("your phone / PC:");
+  } else {
+    d.print("Enter this passkey");
+    d.setCursor(10, 54);
+    d.print("on your phone / PC:");
+  }
 
-  d.fillRoundRect(10, 86, d.width() - 20, 48, 6, kCard);
-  d.drawRoundRect(10, 86, d.width() - 20, 48, 6, kAccent);
+  d.fillRoundRect(10, 82, d.width() - 20, 48, 6, kCard);
+  d.drawRoundRect(10, 82, d.width() - 20, 48, 6, kAccent);
   d.setTextSize(3);
   d.setTextColor(kOk, kCard);
-  d.setCursor(16, 98);
+  d.setCursor(16, 94);
   d.printf("%06lu", static_cast<unsigned long>(passkey));
 
   d.setTextSize(1);
   d.setTextColor(kWarn, kBg);
-  d.setCursor(10, 154);
+  d.setCursor(10, 148);
   d.print("LESC + MITM active");
   d.setTextColor(kMuted, kBg);
-  d.setCursor(10, 176);
-  d.print("PWR: Cancel & Off");
-
-  draw_footer("PAIRING", "PWR:OFF");
+  d.setCursor(10, 168);
+  if (needs_confirm) {
+    d.print("BtnB: YES (Match)");
+    d.setCursor(10, 182);
+    d.print("BtnA/PWR: NO");
+    draw_footer("A:NO", "B:YES");
+  } else {
+    d.print("PWR: Cancel & Off");
+    draw_footer("PAIRING", "PWR:OFF");
+  }
 }
 
 void draw_notice(const char* title, const char* line1, const char* line2) {

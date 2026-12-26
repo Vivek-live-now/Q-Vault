@@ -288,6 +288,7 @@ def main() -> int:
     p_rw.add_argument("file", type=Path)
     p_rw.add_argument("--out", type=Path, required=True)
     p_rw.add_argument("--iterations", type=int, default=600_000)
+    p_rw.add_argument("--force", action="store_true", help="Allow overwriting an existing --out file")
 
     p_di = sub.add_parser("dev-info", help="Query connected M5StickS3 status")
     p_di.add_argument("--port", required=True)
@@ -356,6 +357,8 @@ def main() -> int:
         return 0
 
     if args.cmd == "rewrap":
+        if args.out.exists() and not args.force:
+            raise SystemExit(f"Refusing to overwrite existing file: {args.out} (pass --force to overwrite)")
         if args.iterations < 1000 or args.iterations > 2_000_000:
             raise SystemExit("--iterations must be between 1000 and 2000000")
         print("Enter CURRENT vault PIN / passphrase:")

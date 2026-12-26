@@ -59,7 +59,7 @@ void draw_generator_screen(const char* password,
                            int battery_pct,
                            const char* status_msg);
 
-void draw_ble_passkey_screen(uint32_t passkey, int battery_pct);
+void draw_ble_passkey_screen(uint32_t passkey, bool needs_confirm, int battery_pct);
 
 void draw_notice(const char* title, const char* line1, const char* line2);
 

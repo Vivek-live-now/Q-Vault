@@ -22,6 +22,7 @@ constexpr uint8_t kModLeftShift = 0x02;
 constexpr uint8_t kKeyEnter = 0x28;
 constexpr uint8_t kKeyTab = 0x2B;
 constexpr uint8_t kReportIdKeyboard = 1;
+constexpr uint32_t kConfirmTimeoutMs = 30000U;
 
 // Standard USB/BLE HID keyboard report map (Report ID 1, 8-byte input report).
 const uint8_t kHidReportMap[] = {
@@ -121,6 +122,8 @@ volatile bool* g_enabled_ptr = nullptr;
 volatile bool* g_conn_ptr = nullptr;
 volatile bool* g_auth_ptr = nullptr;
 volatile bool* g_pk_active_ptr = nullptr;
+volatile bool* g_confirm_mode_ptr = nullptr;
+volatile int8_t* g_confirm_result_ptr = nullptr;
 volatile uint32_t* g_pk_ptr = nullptr;
 volatile bool* g_dirty_ptr = nullptr;
 
@@ -136,6 +139,8 @@ class QVaultServerCallbacks : public NimBLEServerCallbacks {
     if (g_conn_ptr) *g_conn_ptr = false;
     if (g_auth_ptr) *g_auth_ptr = false;
     if (g_pk_active_ptr) *g_pk_active_ptr = false;
+    if (g_confirm_mode_ptr) *g_confirm_mode_ptr = false;
+    if (g_confirm_result_ptr) *g_confirm_result_ptr = -1;
     if (g_pk_ptr) *g_pk_ptr = 0;
     if (g_dirty_ptr) *g_dirty_ptr = true;
     if (g_enabled_ptr && *g_enabled_ptr && pServer != nullptr) {
@@ -146,18 +151,45 @@ class QVaultServerCallbacks : public NimBLEServerCallbacks {
 
 class QVaultSecurityCallbacks : public NimBLESecurityCallbacks {
   uint32_t onPassKeyRequest() override {
-    return esp_random() % 1000000U;
+    // Generate a random 6-digit passkey AND display it on screen for hosts that ask for it.
+    const uint32_t pk = esp_random() % 1000000U;
+    if (g_pk_ptr) *g_pk_ptr = pk;
+    if (g_confirm_mode_ptr) *g_confirm_mode_ptr = false;
+    if (g_pk_active_ptr) *g_pk_active_ptr = true;
+    if (g_dirty_ptr) *g_dirty_ptr = true;
+    return pk;
   }
 
   void onPassKeyNotify(uint32_t pass_key) override {
     if (g_pk_ptr) *g_pk_ptr = pass_key;
+    if (g_confirm_mode_ptr) *g_confirm_mode_ptr = false;
     if (g_pk_active_ptr) *g_pk_active_ptr = true;
     if (g_dirty_ptr) *g_dirty_ptr = true;
   }
 
   bool onConfirmPIN(uint32_t pass_key) override {
-    (void)pass_key;
-    // Strict DISPLAY_ONLY passkey entry; refuse blind numeric confirmation.
+    // Numeric Comparison: display the 6-digit code and wait for explicit user confirmation.
+    if (g_pk_ptr) *g_pk_ptr = pass_key;
+    if (g_confirm_result_ptr) *g_confirm_result_ptr = 0;
+    if (g_confirm_mode_ptr) *g_confirm_mode_ptr = true;
+    if (g_pk_active_ptr) *g_pk_active_ptr = true;
+    if (g_dirty_ptr) *g_dirty_ptr = true;
+
+    const uint32_t start_ms = millis();
+    while (g_enabled_ptr && *g_enabled_ptr && (millis() - start_ms) < kConfirmTimeoutMs) {
+      const int8_t res = g_confirm_result_ptr ? *g_confirm_result_ptr : -1;
+      if (res != 0) {
+        if (g_confirm_mode_ptr) *g_confirm_mode_ptr = false;
+        if (g_pk_active_ptr) *g_pk_active_ptr = false;
+        if (g_dirty_ptr) *g_dirty_ptr = true;
+        return (res > 0);
+      }
+      delay(25);
+    }
+
+    if (g_confirm_mode_ptr) *g_confirm_mode_ptr = false;
+    if (g_pk_active_ptr) *g_pk_active_ptr = false;
+    if (g_dirty_ptr) *g_dirty_ptr = true;
     return false;
   }
 
@@ -169,6 +201,8 @@ class QVaultSecurityCallbacks : public NimBLESecurityCallbacks {
     const bool ok = (desc != nullptr &&
                      desc->sec_state.encrypted &&
                      desc->sec_state.authenticated);
+    if (g_confirm_mode_ptr) *g_confirm_mode_ptr = false;
+    if (g_confirm_result_ptr) *g_confirm_result_ptr = 0;
     if (g_pk_active_ptr) *g_pk_active_ptr = false;
     if (g_pk_ptr) *g_pk_ptr = 0;
     if (g_auth_ptr) *g_auth_ptr = ok;
@@ -193,6 +227,8 @@ bool BleHid::start(int battery_pct) {
   connected_ = false;
   authenticated_ = false;
   passkey_active_ = false;
+  confirm_mode_ = false;
+  confirm_result_ = 0;
   passkey_ = 0;
   dirty_ = true;
 
@@ -200,12 +236,15 @@ bool BleHid::start(int battery_pct) {
   g_conn_ptr = &connected_;
   g_auth_ptr = &authenticated_;
   g_pk_active_ptr = &passkey_active_;
+  g_confirm_mode_ptr = &confirm_mode_;
+  g_confirm_result_ptr = &confirm_result_;
   g_pk_ptr = &passkey_;
   g_dirty_ptr = &dirty_;
 
   NimBLEDevice::init(QVAULT_BLE_DEVICE_NAME);
-  NimBLEDevice::setPower(ESP_PWR_LVL_N0); // Moderate range (~few meters)
-  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_ONLY);
+  NimBLEDevice::setPower(ESP_PWR_LVL_N0);
+  // DISPLAY_YESNO supports LESC Numeric Comparison (Android/Windows) AND Passkey Entry fallback.
+  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_YESNO);
   NimBLEDevice::setSecurityAuth(true, true, true); // Bonding + MITM + LE Secure Connections
   NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
   NimBLEDevice::setSecurityRespKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
@@ -239,10 +278,12 @@ void BleHid::stop() {
   if (!enabled_) {
     return;
   }
+  confirm_result_ = -1;
   enabled_ = false;
   connected_ = false;
   authenticated_ = false;
   passkey_active_ = false;
+  confirm_mode_ = false;
   passkey_ = 0;
   dirty_ = true;
 
@@ -253,6 +294,10 @@ void BleHid::stop() {
   g_server = nullptr;
   g_hid = nullptr;
   g_input_report = nullptr;
+}
+
+void BleHid::respond_confirm(bool accept) {
+  confirm_result_ = accept ? 1 : -1;
 }
 
 bool BleHid::is_ready() const {
@@ -344,6 +389,7 @@ bool BleHid::start(int battery_pct) { (void)battery_pct; return false; }
 void BleHid::stop() {}
 bool BleHid::is_ready() const { return false; }
 BleStatus BleHid::status() const { return BleStatus::Off; }
+void BleHid::respond_confirm(bool accept) { (void)accept; }
 bool BleHid::consume_dirty() { return false; }
 bool BleHid::type_string(const char* text) { (void)text; return false; }
 bool BleHid::type_macro(const char* u, const char* p, bool e) { (void)u; (void)p; (void)e; return false; }

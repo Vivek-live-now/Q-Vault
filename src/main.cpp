@@ -498,8 +498,9 @@ void loop() {
   // Shake-to-lock using onboard BMI270 IMU (while unlocked).
   check_shake_to_lock(now);
 
-  // Auto-lock, stop BLE, and zeroize sensitive RAM after inactivity.
-  if (g_screen != Screen::Lock && (now - g_last_activity_ms) > QVAULT_AUTO_LOCK_MS) {
+  // Auto-lock, stop BLE, and zeroize sensitive RAM after inactivity (paused during active BLE pairing).
+  if (g_screen != Screen::Lock && g_screen != Screen::BlePasskey &&
+      (now - g_last_activity_ms) > QVAULT_AUTO_LOCK_MS) {
     lock_and_clear("Auto-locked");
   }
 
@@ -538,7 +539,19 @@ void loop() {
       break;
 
     case Screen::BlePasskey:
-      if (M5.BtnPWR.wasClicked() || M5.BtnB.wasClicked()) {
+      if (g_ble.needs_confirm()) {
+        if (M5.BtnB.wasClicked()) {
+          touch_activity();
+          g_ble.respond_confirm(true);
+          set_status("Confirmed code");
+          g_needs_redraw = true;
+        } else if (M5.BtnA.wasClicked() || M5.BtnPWR.wasClicked()) {
+          touch_activity();
+          g_ble.respond_confirm(false);
+          set_status("Pairing rejected");
+          g_needs_redraw = true;
+        }
+      } else if (M5.BtnPWR.wasClicked() || M5.BtnB.wasClicked()) {
         touch_activity();
         g_ble.stop();
         g_use_ble = false;
@@ -761,7 +774,7 @@ void loop() {
             g_status);
         break;
       case Screen::BlePasskey:
-        qvault::ui::draw_ble_passkey_screen(g_ble.passkey(), batt);
+        qvault::ui::draw_ble_passkey_screen(g_ble.passkey(), g_ble.needs_confirm(), batt);
         break;
     }
   }

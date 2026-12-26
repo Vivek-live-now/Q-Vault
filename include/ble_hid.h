@@ -15,7 +15,7 @@ enum class BleStatus : uint8_t {
 };
 
 // On-demand BLE HID Keyboard using NimBLE with LE Secure Connections (SC),
-// MITM protection, Bonding, and DISPLAY_ONLY 6-digit passkey entry.
+// MITM protection, Bonding, and DISPLAY_YESNO (Numeric Comparison / Passkey fallback).
 // Radio remains completely uninitialized/OFF until start() is called.
 class BleHid {
  public:
@@ -26,9 +26,13 @@ class BleHid {
   bool is_ready() const;
   BleStatus status() const;
 
-  // True when NimBLE generated a 6-digit passkey to display on screen.
+  // True when NimBLE wants a 6-digit passkey / comparison code displayed.
   bool has_passkey() const { return passkey_active_; }
+  bool needs_confirm() const { return confirm_mode_; }
   uint32_t passkey() const { return passkey_; }
+
+  // User decision for numeric comparison pairing (called from main loop).
+  void respond_confirm(bool accept);
 
   // Returns true once if connection/pairing state changed since the last call.
   bool consume_dirty();
@@ -48,6 +52,8 @@ class BleHid {
   volatile bool connected_ = false;
   volatile bool authenticated_ = false;
   volatile bool passkey_active_ = false;
+  volatile bool confirm_mode_ = false;
+  volatile int8_t confirm_result_ = 0; // 0=waiting, 1=accept, -1=reject
   volatile uint32_t passkey_ = 0;
   volatile bool dirty_ = false;
 };

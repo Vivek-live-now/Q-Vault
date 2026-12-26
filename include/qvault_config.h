@@ -20,7 +20,7 @@
 #endif
 
 // Firmware & Vault Format Version
-#define QVAULT_FW_VERSION        "0.2.0"
+#define QVAULT_FW_VERSION        "0.2.1"
 #define QVAULT_FORMAT_VERSION    1U
 #define QVAULT_KDF_PBKDF2_SHA256 1U
 #define QVAULT_USB_PRODUCT_NAME  "Q-Vault"
@@ -28,8 +28,9 @@
 #define QVAULT_BLE_DEVICE_NAME   "Q-Vault"
 
 // KDF Parameters
-// Tune on real M5StickS3 hardware so unlock takes ~0.5s - 1.5s.
-#define QVAULT_KDF_ITERATIONS    100000U
+// Measured on M5StickS3 ESP32-S3: ~96.6 ms per 1,000 PBKDF2-HMAC-SHA256 iterations.
+// 15,000 iter = ~1.45 s on-device unlock; use `qvault_cli.py rewrap` (600k) for offline backups.
+#define QVAULT_KDF_ITERATIONS    15000U
 
 // Cryptographic sizes (bytes)
 #define QVAULT_KEY_SIZE          32U

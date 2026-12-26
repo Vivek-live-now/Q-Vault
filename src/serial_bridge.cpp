@@ -51,7 +51,7 @@ void SerialBridge::send_error(const char* code) {
   send_json(resp);
 }
 
-bool SerialBridge::poll(vault::VaultStore& vault, bool hid_ready) {
+bool SerialBridge::poll(vault::VaultStore& vault, bool hid_ready, ble::BleHid* ble) {
   bool state_changed = false;
   while (Serial.available() > 0) {
     const int raw = Serial.read();
@@ -64,7 +64,7 @@ bool SerialBridge::poll(vault::VaultStore& vault, bool hid_ready) {
         zeroize_string(rx_buf_);
         send_error("too_large");
       } else if (!rx_buf_.empty()) {
-        if (handle_line(vault, hid_ready)) {
+        if (handle_line(vault, hid_ready, ble)) {
           state_changed = true;
         }
         zeroize_string(rx_buf_);
@@ -82,7 +82,7 @@ bool SerialBridge::poll(vault::VaultStore& vault, bool hid_ready) {
   return state_changed;
 }
 
-bool SerialBridge::handle_line(vault::VaultStore& vault, bool hid_ready) {
+bool SerialBridge::handle_line(vault::VaultStore& vault, bool hid_ready, ble::BleHid* ble) {
   JsonDocument req;
   if (deserializeJson(req, rx_buf_)) {
     send_error("bad_json");
@@ -101,6 +101,16 @@ bool SerialBridge::handle_line(vault::VaultStore& vault, bool hid_ready) {
     resp["kdf_iter"] = QVAULT_KDF_ITERATIONS;
     resp["last_unlock_ms"] = vault.last_unlock_ms();
     resp["hid"] = hid_ready;
+    if (ble != nullptr) {
+      const auto st = ble->status();
+      resp["ble_status"] = (st == ble::BleStatus::Off) ? "off" :
+                           (st == ble::BleStatus::Advertising) ? "adv" :
+                           (st == ble::BleStatus::ConnectedPairing) ? "pair" : "ready";
+      resp["ble_bonds"] = ble->bond_count();
+      resp["ble_bonded"] = ble->last_bonded();
+      resp["ble_enc"] = ble->last_encrypted();
+      resp["ble_auth"] = ble->last_authenticated();
+    }
     if (vault.is_unlocked()) {
       resp["entries"] = vault.entry_count();
       resp["seq"] = vault.seq();
@@ -175,6 +185,19 @@ bool SerialBridge::handle_line(vault::VaultStore& vault, bool hid_ready) {
     vault.lock();
     JsonDocument resp;
     resp["ok"] = true;
+    send_json(resp);
+    return true;
+  }
+
+  if (strcmp(cmd, "ble_clear_bonds") == 0) {
+    if (ble == nullptr) {
+      send_error("no_ble");
+      return false;
+    }
+    ble->clear_bonds();
+    JsonDocument resp;
+    resp["ok"] = true;
+    resp["ble_bonds"] = ble->bond_count();
     send_json(resp);
     return true;
   }

@@ -40,6 +40,10 @@ class BleHid {
   bool type_macro(const char* username, const char* password, bool press_enter);
 
   void clear_bonds();
+  int bond_count() const;
+  bool last_bonded() const { return last_bonded_; }
+  bool last_encrypted() const { return last_encrypted_; }
+  bool last_authenticated() const { return authenticated_; }
 
  private:
   bool send_hid_key(uint8_t modifier, uint8_t keycode);
@@ -49,6 +53,8 @@ class BleHid {
   bool enabled_ = false;
   volatile bool connected_ = false;
   volatile bool authenticated_ = false;
+  volatile bool last_bonded_ = false;
+  volatile bool last_encrypted_ = false;
   volatile bool passkey_active_ = false;
   volatile bool confirm_mode_ = false;
   volatile int8_t confirm_result_ = 0; // 0=waiting, 1=accept, -1=reject

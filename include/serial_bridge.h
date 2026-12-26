@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <string>
 
+#include "ble_hid.h"
 #include "vault_store.h"
 
 namespace qvault::serial {
@@ -17,10 +18,10 @@ class SerialBridge {
   void begin(unsigned long baud = 115200);
 
   // Poll incoming bytes. Returns true if vault state or lock state changed (caller should redraw).
-  bool poll(vault::VaultStore& vault, bool hid_ready);
+  bool poll(vault::VaultStore& vault, bool hid_ready, ble::BleHid* ble = nullptr);
 
  private:
-  bool handle_line(vault::VaultStore& vault, bool hid_ready);
+  bool handle_line(vault::VaultStore& vault, bool hid_ready, ble::BleHid* ble);
   void send_error(const char* code);
 
   std::string rx_buf_;

@@ -468,7 +468,7 @@ void loop() {
   M5.update();
   const uint32_t now = millis();
 
-  if (g_serial.poll(g_vault, g_hid.is_ready())) {
+  if (g_serial.poll(g_vault, g_hid.is_ready(), &g_ble)) {
     if (!g_vault.is_unlocked() &&
         (g_screen == Screen::HomeMenu || g_screen == Screen::EntryList ||
          g_screen == Screen::EntryDetail || g_screen == Screen::PinChangeNew ||

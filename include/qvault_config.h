@@ -20,7 +20,7 @@
 #endif
 
 // Firmware & Vault Format Version
-#define QVAULT_FW_VERSION        "0.2.2"
+#define QVAULT_FW_VERSION        "0.2.3"
 #define QVAULT_FORMAT_VERSION    1U
 #define QVAULT_KDF_PBKDF2_SHA256 1U
 #define QVAULT_USB_PRODUCT_NAME  "Q-Vault"

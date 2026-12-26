@@ -122,6 +122,8 @@ volatile uint16_t g_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 volatile bool* g_enabled_ptr = nullptr;
 volatile bool* g_conn_ptr = nullptr;
 volatile bool* g_auth_ptr = nullptr;
+volatile bool* g_bonded_ptr = nullptr;
+volatile bool* g_enc_ptr = nullptr;
 volatile bool* g_pk_active_ptr = nullptr;
 volatile bool* g_confirm_mode_ptr = nullptr;
 volatile int8_t* g_confirm_result_ptr = nullptr;
@@ -137,14 +139,15 @@ class QVaultServerCallbacks : public NimBLEServerCallbacks {
         if (pServer != nullptr) pServer->disconnect(desc->conn_handle);
         return;
       }
-      // Fast 7.5ms-15ms HID connection interval so Android/Windows never drop keystrokes.
-      if (pServer != nullptr) {
-        pServer->updateConnParams(desc->conn_handle, 6, 12, 0, 200);
-      }
       const bool already_sec = (desc->sec_state.encrypted && desc->sec_state.authenticated);
       if (g_conn_ptr) *g_conn_ptr = true;
+      if (g_enc_ptr) *g_enc_ptr = desc->sec_state.encrypted;
+      if (g_bonded_ptr) *g_bonded_ptr = desc->sec_state.bonded;
       if (g_auth_ptr) *g_auth_ptr = already_sec;
       if (g_dirty_ptr) *g_dirty_ptr = true;
+      if (already_sec && pServer != nullptr) {
+        pServer->updateConnParams(desc->conn_handle, 6, 12, 0, 200);
+      }
     } else {
       if (g_conn_ptr) *g_conn_ptr = true;
       if (g_auth_ptr) *g_auth_ptr = false;
@@ -214,17 +217,22 @@ class QVaultSecurityCallbacks : public NimBLESecurityCallbacks {
   }
 
   void onAuthenticationComplete(ble_gap_conn_desc* desc) override {
-    const bool ok = (desc != nullptr &&
-                     desc->sec_state.encrypted &&
-                     desc->sec_state.authenticated);
+    const bool enc = (desc != nullptr && desc->sec_state.encrypted);
+    const bool bonded = (desc != nullptr && desc->sec_state.bonded);
+    const bool ok = (desc != nullptr && enc && desc->sec_state.authenticated);
     if (g_confirm_mode_ptr) *g_confirm_mode_ptr = false;
     if (g_confirm_result_ptr) *g_confirm_result_ptr = 0;
     if (g_pk_active_ptr) *g_pk_active_ptr = false;
     if (g_pk_ptr) *g_pk_ptr = 0;
+    if (g_enc_ptr) *g_enc_ptr = enc;
+    if (g_bonded_ptr) *g_bonded_ptr = bonded;
     if (g_auth_ptr) *g_auth_ptr = ok;
     if (g_dirty_ptr) *g_dirty_ptr = true;
 
-    if (!ok && g_server != nullptr && desc != nullptr) {
+    if (ok && g_server != nullptr && desc != nullptr) {
+      // Request fast 7.5ms-15ms HID intervals only AFTER pairing/auth completes.
+      g_server->updateConnParams(desc->conn_handle, 6, 12, 0, 200);
+    } else if (!ok && g_server != nullptr && desc != nullptr) {
       g_server->disconnect(desc->conn_handle);
     }
   }
@@ -251,6 +259,8 @@ bool BleHid::start(int battery_pct) {
   g_enabled_ptr = &enabled_;
   g_conn_ptr = &connected_;
   g_auth_ptr = &authenticated_;
+  g_bonded_ptr = &last_bonded_;
+  g_enc_ptr = &last_encrypted_;
   g_pk_active_ptr = &passkey_active_;
   g_confirm_mode_ptr = &confirm_mode_;
   g_confirm_result_ptr = &confirm_result_;
@@ -405,7 +415,12 @@ bool BleHid::type_macro(const char* username, const char* password, bool press_e
 void BleHid::clear_bonds() {
   if (initialized_) {
     NimBLEDevice::deleteAllBonds();
+    last_bonded_ = false;
   }
+}
+
+int BleHid::bond_count() const {
+  return initialized_ ? NimBLEDevice::getNumBonds() : 0;
 }
 
 #else
@@ -419,6 +434,7 @@ bool BleHid::consume_dirty() { return false; }
 bool BleHid::type_string(const char* text) { (void)text; return false; }
 bool BleHid::type_macro(const char* u, const char* p, bool e) { (void)u; (void)p; (void)e; return false; }
 void BleHid::clear_bonds() {}
+int BleHid::bond_count() const { return 0; }
 
 #endif
 

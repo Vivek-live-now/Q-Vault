@@ -99,6 +99,7 @@ bool SerialBridge::handle_line(vault::VaultStore& vault, bool hid_ready) {
     resp["unlocked"] = vault.is_unlocked();
     resp["failed"] = vault.failed_attempts();
     resp["kdf_iter"] = QVAULT_KDF_ITERATIONS;
+    resp["last_unlock_ms"] = vault.last_unlock_ms();
     resp["hid"] = hid_ready;
     if (vault.is_unlocked()) {
       resp["entries"] = vault.entry_count();

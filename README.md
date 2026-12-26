@@ -19,15 +19,19 @@ Zero-knowledge DIY hardware password manager and password generator for the **M5
 - **Python companion & offline recovery CLI** ([tools/qvault_cli.py](tools/qvault_cli.py))
 - **Air-gapped by default** (Wi-Fi and BLE left uninitialized)
 
-### Phase 2 — Wireless & QoL
-- On-demand **BLE HID** (`NimBLE-Arduino`, LE Secure Connections + Passkey Entry, radio OFF when locked/idle)
-- Auto-type macros (`username → Tab → password → Enter`)
-- Flip/shake-to-lock via onboard BMI270 IMU
-- TOTP 2FA codes (RFC 6238) + local password health audit
-- Python CLI backup/restore tool (decrypts `.qvault` backups on PC/Termux even without the device)
+### Phase 2 — Wireless, Security Polish & QoL (Implemented in v0.2.0)
+- **On-demand BLE HID** (`NimBLE-Arduino`, **LE Secure Connections + MITM + Bonding + `DISPLAY_ONLY` 6-digit passkey**). Radio stays completely OFF until enabled from `HOME`, and shuts down immediately on lock/auto-lock/shake-lock (bonds preserved in NVS)
+- **Custom USB device name (`Q-Vault`)** in Android/PC physical keyboard settings
+- **Safer `User+Tab+Pass` macro** (no auto-Enter to prevent accidental submits in single-line fields)
+- **BMI270 shake-to-lock** (orientation-independent acceleration magnitude while unlocked)
+- **On-device `Change PIN`** (re-wraps existing 256-bit DEK with fresh salt) & **`Save Last Gen`** (saves generated password directly from `HOME`)
+- **PBKDF2 timing readout** (`last_unlock_ms` in `dev-info`) for tuning `QVAULT_KDF_ITERATIONS`
+- **`rewrap` CLI command** to protect offline `.qvault` backups with a strong passphrase (`600,000` iterations default)
 
-### Phase 3 — Passkeys / Hardware Key
+### Phase 3 — Passkeys & Hardware Hardening (Planned)
+- **Diceware passphrases** (embedded EFF wordlist) & **TOTP 2FA codes** (RFC 6238 with USB time sync)
 - **USB FIDO2 / CTAP2** security key mode (`USAGE_PAGE 0xF1D0`, ECDSA P-256)
+- Final irreversible ESP32-S3 Flash Encryption, Secure Boot v2 & eFuse HMAC key binding
 
 ## Hardware
 

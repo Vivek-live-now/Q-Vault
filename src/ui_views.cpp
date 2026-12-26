@@ -32,6 +32,20 @@ const char* mode_label(crypto::PasswordMode mode) {
   return "STRONG";
 }
 
+const char* ble_status_label(ble::BleStatus st) {
+  switch (st) {
+    case ble::BleStatus::Off:
+      return "OFF";
+    case ble::BleStatus::Advertising:
+      return "ADV";
+    case ble::BleStatus::ConnectedPairing:
+      return "PAIR";
+    case ble::BleStatus::ConnectedReady:
+      return "READY";
+  }
+  return "OFF";
+}
+
 void draw_header(const char* title, int battery_pct, bool locked_badge) {
   auto& d = M5.Display;
   d.fillRect(0, 0, d.width(), 24, kCard);
@@ -163,7 +177,6 @@ void draw_pin_screen(const char* title,
   d.setCursor(10, 34);
   if (subtitle != nullptr) d.print(subtitle);
 
-  // Draw 6 PIN slots across the width.
   const int slot_w = 17;
   const int gap = 4;
   const int total_w = static_cast<int>(total_len) * slot_w + static_cast<int>(total_len - 1) * gap;
@@ -209,46 +222,68 @@ void draw_pin_screen(const char* title,
 
 void draw_home_menu(size_t selected,
                     size_t entry_count,
-                    bool hid_ready,
-                    int battery_pct) {
+                    bool usb_ready,
+                    bool use_ble,
+                    ble::BleStatus ble_status,
+                    bool has_saved_gen,
+                    int battery_pct,
+                    const char* status_msg) {
   auto& d = M5.Display;
   d.fillScreen(kBg);
-  draw_header("UNLOCKED", battery_pct, false);
+  draw_header(use_ble ? "HOME [BLE]" : "HOME [USB]", battery_pct, false);
 
   char vault_label[24] = {0};
   snprintf(vault_label, sizeof(vault_label), "Vault (%u)", static_cast<unsigned>(entry_count));
-  const char* items[3] = {vault_label, "Pass Gen", "Lock Now"};
 
-  int y = 48;
+  char ble_label[24] = {0};
+  snprintf(ble_label, sizeof(ble_label), "BLE: %s", ble_status_label(ble_status));
+
+  char out_label[24] = {0};
+  snprintf(out_label, sizeof(out_label), "Type via: %s", use_ble ? "BLE" : "USB");
+
+  const char* items[7] = {
+      vault_label,
+      "Pass Gen",
+      ble_label,
+      out_label,
+      "Change PIN",
+      "Lock Now",
+      "Save Last Gen"};
+  const size_t count = has_saved_gen ? 7 : 6;
+
+  int y = 30;
   d.setTextSize(1);
-  for (size_t i = 0; i < 3; ++i) {
+  for (size_t i = 0; i < count; ++i) {
     const bool active = (i == selected);
-    d.fillRoundRect(8, y, d.width() - 16, 30, 5, active ? kSel : kCard);
+    const uint16_t bg = active ? kSel : kCard;
+    d.fillRoundRect(6, y, d.width() - 12, 21, 4, bg);
     if (active) {
-      d.drawRoundRect(8, y, d.width() - 16, 30, 5, kAccent);
+      d.drawRoundRect(6, y, d.width() - 12, 21, 4, kAccent);
     }
-    d.setTextColor(active ? kText : kMuted, active ? kSel : kCard);
-    d.setCursor(18, y + 11);
+    d.setTextColor(active ? kText : kMuted, bg);
+    d.setCursor(14, y + 7);
     d.print(items[i]);
-    y += 38;
+    y += 23;
   }
 
-  d.setTextColor(hid_ready ? kOk : kWarn, kBg);
-  d.setCursor(10, 176);
-  d.print(hid_ready ? "USB HID: Ready" : "USB HID: Off");
-  d.setTextColor(kMuted, kBg);
-  d.setCursor(10, 192);
-  d.print("PWR: Instant Lock");
+  d.setTextColor(usb_ready ? kOk : kWarn, kBg);
+  d.setCursor(8, 194);
+  if (status_msg != nullptr && status_msg[0] != '\0') {
+    d.print(status_msg);
+  } else {
+    d.printf("USB:%s  BLE:%s", usb_ready ? "OK" : "NO", ble_status_label(ble_status));
+  }
 
   draw_footer("A:NEXT", "B:OPEN");
 }
 
 void draw_entry_list(const std::vector<vault::VaultEntry>& entries,
                      size_t selected,
+                     bool use_ble,
                      int battery_pct) {
   auto& d = M5.Display;
   d.fillScreen(kBg);
-  draw_header("ENTRIES", battery_pct, false);
+  draw_header(use_ble ? "ENTRIES [BLE]" : "ENTRIES [USB]", battery_pct, false);
 
   if (entries.empty()) {
     d.setTextSize(1);
@@ -289,17 +324,17 @@ void draw_entry_detail(const vault::VaultEntry& entry,
                        size_t action_idx,
                        bool reveal_password,
                        bool confirm_delete,
+                       bool use_ble,
                        int battery_pct,
                        const char* status_msg) {
   auto& d = M5.Display;
   d.fillScreen(kBg);
-  draw_header("ENTRY", battery_pct, false);
+  draw_header(use_ble ? "ENTRY [BLE]" : "ENTRY [USB]", battery_pct, false);
 
   d.setTextSize(1);
   print_clipped(8, 30, entry.label, 19, kAccent, kBg);
   print_clipped(8, 44, entry.username, 19, kMuted, kBg);
 
-  // Password box (masked unless user explicitly toggles Reveal).
   d.fillRoundRect(6, 60, d.width() - 12, 34, 4, kCard);
   if (reveal_password) {
     print_clipped(12, 72, entry.password, 18, kOk, kCard);
@@ -342,11 +377,13 @@ void draw_generator_screen(const char* password,
                            crypto::PasswordMode mode,
                            size_t length,
                            float entropy_bits,
+                           bool use_ble,
+                           bool vault_unlocked,
                            int battery_pct,
                            const char* status_msg) {
   auto& d = M5.Display;
   d.fillScreen(kBg);
-  draw_header("PASS GEN", battery_pct, false);
+  draw_header(use_ble ? "GEN [BLE]" : "GEN [USB]", battery_pct, false);
 
   d.setTextSize(1);
   d.setTextColor(kAccent, kBg);
@@ -357,14 +394,14 @@ void draw_generator_screen(const char* password,
   d.setCursor(8, 48);
   d.printf("Entropy: ~%.0f bits", static_cast<double>(entropy_bits));
 
-  d.fillRoundRect(6, 66, d.width() - 12, 86, 6, kCard);
+  d.fillRoundRect(6, 66, d.width() - 12, 82, 6, kCard);
   d.setTextColor(kText, kCard);
   d.setTextSize(1);
   if (password != nullptr) {
     const size_t n = strlen(password);
     constexpr size_t kCols = 18;
     int y = 78;
-    for (size_t i = 0; i < n && y < 142; i += kCols) {
+    for (size_t i = 0; i < n && y < 138; i += kCols) {
       char line[kCols + 1] = {0};
       const size_t take = (n - i < kCols) ? (n - i) : kCols;
       memcpy(line, password + i, take);
@@ -375,20 +412,50 @@ void draw_generator_screen(const char* password,
   }
 
   d.setTextColor(kMuted, kBg);
-  d.setCursor(8, 160);
-  d.print("Hold A: USB Type");
-  d.setCursor(8, 174);
+  d.setCursor(8, 156);
+  d.print(use_ble ? "Hold A: BLE Type" : "Hold A: USB Type");
+  d.setCursor(8, 170);
   d.print("Hold B: Length");
-  d.setCursor(8, 188);
-  d.print("PWR: Back");
+  d.setCursor(8, 184);
+  d.print(vault_unlocked ? "PWR: Back (Save)" : "PWR: Back");
 
   if (status_msg != nullptr && status_msg[0] != '\0') {
     d.setTextColor(kOk, kBg);
-    d.setCursor(8, 202);
+    d.setCursor(8, 200);
     d.print(status_msg);
   }
 
   draw_footer("A:NEW", "B:MODE");
+}
+
+void draw_ble_passkey_screen(uint32_t passkey, int battery_pct) {
+  auto& d = M5.Display;
+  d.fillScreen(kBg);
+  draw_header("BLE PAIR", battery_pct, false);
+
+  d.setTextSize(1);
+  d.setTextColor(kMuted, kBg);
+  d.setCursor(10, 44);
+  d.print("Enter this passkey");
+  d.setCursor(10, 58);
+  d.print("on your phone / PC:");
+
+  d.fillRoundRect(10, 86, d.width() - 20, 48, 6, kCard);
+  d.drawRoundRect(10, 86, d.width() - 20, 48, 6, kAccent);
+  d.setTextSize(3);
+  d.setTextColor(kOk, kCard);
+  d.setCursor(16, 98);
+  d.printf("%06lu", static_cast<unsigned long>(passkey));
+
+  d.setTextSize(1);
+  d.setTextColor(kWarn, kBg);
+  d.setCursor(10, 154);
+  d.print("LESC + MITM active");
+  d.setTextColor(kMuted, kBg);
+  d.setCursor(10, 176);
+  d.print("PWR: Cancel & Off");
+
+  draw_footer("PAIRING", "PWR:OFF");
 }
 
 void draw_notice(const char* title, const char* line1, const char* line2) {

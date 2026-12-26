@@ -6,6 +6,7 @@ Offline commands (requires `cryptography`):
   info <vault.qvault>
   list <vault.qvault>
   add <vault.qvault> [--gen] [--length N]
+  rewrap <in.qvault> --out <out.qvault> [--iterations N]
   export-json <vault.qvault>
 
 USB CDC Serial device commands (requires `pyserial`):
@@ -280,6 +281,14 @@ def main() -> int:
     p_exp = sub.add_parser("export-json", help="Decrypt vault entries to stdout JSON")
     p_exp.add_argument("file", type=Path)
 
+    p_rw = sub.add_parser(
+        "rewrap",
+        help="Re-wrap an offline .qvault backup with a strong passphrase (keeps same DEK)",
+    )
+    p_rw.add_argument("file", type=Path)
+    p_rw.add_argument("--out", type=Path, required=True)
+    p_rw.add_argument("--iterations", type=int, default=600_000)
+
     p_di = sub.add_parser("dev-info", help="Query connected M5StickS3 status")
     p_di.add_argument("--port", required=True)
 
@@ -344,6 +353,19 @@ def main() -> int:
         secret = prompt_secret()
         _, entries, _ = unpack_vault(args.file.read_bytes(), secret)
         print(json.dumps({"entries": entries}, indent=2))
+        return 0
+
+    if args.cmd == "rewrap":
+        if args.iterations < 1000 or args.iterations > 2_000_000:
+            raise SystemExit("--iterations must be between 1000 and 2000000")
+        print("Enter CURRENT vault PIN / passphrase:")
+        old_secret = prompt_secret()
+        hdr, entries, dek = unpack_vault(args.file.read_bytes(), old_secret)
+        print("Enter NEW strong backup passphrase:")
+        new_secret = prompt_secret(confirm=True)
+        blob = pack_vault(entries, new_secret, iterations=args.iterations, seq=hdr["seq"] + 1, dek=dek)
+        write_atomic(args.out, blob)
+        print(f"Re-wrapped backup written to {args.out} (seq={hdr['seq'] + 1}, iter={args.iterations})")
         return 0
 
     if args.cmd == "dev-info":

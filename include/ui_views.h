@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <vector>
 
+#include "ble_hid.h"
 #include "crypto_core.h"
 #include "vault_store.h"
 
@@ -29,17 +30,23 @@ void draw_pin_screen(const char* title,
 
 void draw_home_menu(size_t selected,
                     size_t entry_count,
-                    bool hid_ready,
-                    int battery_pct);
+                    bool usb_ready,
+                    bool use_ble,
+                    ble::BleStatus ble_status,
+                    bool has_saved_gen,
+                    int battery_pct,
+                    const char* status_msg = nullptr);
 
 void draw_entry_list(const std::vector<vault::VaultEntry>& entries,
                      size_t selected,
+                     bool use_ble,
                      int battery_pct);
 
 void draw_entry_detail(const vault::VaultEntry& entry,
                        size_t action_idx,
                        bool reveal_password,
                        bool confirm_delete,
+                       bool use_ble,
                        int battery_pct,
                        const char* status_msg);
 
@@ -47,8 +54,12 @@ void draw_generator_screen(const char* password,
                            crypto::PasswordMode mode,
                            size_t length,
                            float entropy_bits,
+                           bool use_ble,
+                           bool vault_unlocked,
                            int battery_pct,
                            const char* status_msg);
+
+void draw_ble_passkey_screen(uint32_t passkey, int battery_pct);
 
 void draw_notice(const char* title, const char* line1, const char* line2);
 

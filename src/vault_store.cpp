@@ -366,6 +366,7 @@ UnlockStatus VaultStore::unlock(const uint8_t* secret, size_t secret_len, uint32
   uint8_t candidate_kek[QVAULT_KEY_SIZE] = {0};
   uint8_t candidate_dek[QVAULT_KEY_SIZE] = {0};
 
+  const uint32_t t_start = millis();
   const bool kdf_ok = crypto::pbkdf2_hmac_sha256(
       secret, secret_len, salt, QVAULT_SALT_SIZE,
       iterations, master_key, sizeof(master_key)) &&
@@ -383,6 +384,7 @@ UnlockStatus VaultStore::unlock(const uint8_t* secret, size_t secret_len, uint32
       blob.data(), kHeaderPrefixLen,
       wrapped_dek, QVAULT_KEY_SIZE,
       dek_tag, candidate_dek);
+  last_unlock_ms_ = millis() - t_start;
 
   if (!dek_ok) {
     crypto::zeroize(candidate_kek, sizeof(candidate_kek));

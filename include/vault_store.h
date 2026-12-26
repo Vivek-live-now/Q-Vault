@@ -43,6 +43,7 @@ class VaultStore {
   bool is_unlocked() const { return unlocked_; }
   uint32_t seq() const { return seq_; }
   uint32_t iterations() const { return iterations_; }
+  uint32_t last_unlock_ms() const { return last_unlock_ms_; }
   size_t entry_count() const { return entries_.size(); }
 
   // Remaining cooldown milliseconds before the next unlock attempt is allowed.
@@ -98,6 +99,7 @@ class VaultStore {
   uint8_t salt_[QVAULT_SALT_SIZE] = {0};
   uint32_t iterations_ = QVAULT_KDF_ITERATIONS;
   uint32_t seq_ = 0;
+  uint32_t last_unlock_ms_ = 0;
   LockoutState lockout_{};
   std::vector<VaultEntry> entries_{};
 };

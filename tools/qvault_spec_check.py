@@ -174,7 +174,20 @@ def test_vault_roundtrip_optional() -> None:
     except InvalidTag:
         pass
 
-    print("OK: .qvault AES-256-GCM round-trip and tamper tests passed.")
+    # Re-wrapping under a stronger passphrase keeps identical DEK and invalidates old PIN.
+    new_secret = b"correct horse battery staple #2026"
+    rewrapped = qvault_cli.pack_vault(out, new_secret, iterations=2000, seq=hdr["seq"] + 1, dek=dek)
+    hdr2, out2, dek2 = qvault_cli.unpack_vault(rewrapped, new_secret)
+    assert hdr2["seq"] == 8 and hdr2["iterations"] == 2000
+    assert dek2 == dek
+    assert out2 == sample
+    try:
+        qvault_cli.unpack_vault(rewrapped, secret)
+        raise AssertionError("Expected InvalidTag when opening rewrapped vault with old PIN")
+    except InvalidTag:
+        pass
+
+    print("OK: .qvault AES-256-GCM round-trip, tamper, and rewrap tests passed.")
 
 
 def main() -> int:

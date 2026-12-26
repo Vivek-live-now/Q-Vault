@@ -23,6 +23,8 @@ USBHIDKeyboard g_keyboard;
 
 bool HidOutput::begin() {
 #if QVAULT_HAS_USB_HID
+  USB.productName(QVAULT_USB_PRODUCT_NAME);
+  USB.manufacturerName(QVAULT_USB_MANUFACTURER);
   g_keyboard.begin();
   USB.begin();
   ready_ = true;
